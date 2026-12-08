@@ -1,4 +1,5 @@
 import os
+from itertools import product
 from multiprocessing import current_process
 
 import numpy as np
@@ -880,6 +881,82 @@ class EWMA(VolatilityForecaster):
         for r in y:
             sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
         return np.full(h, sigma2)
+
+
+class AutoGARCH(VolatilityForecaster):
+    """
+    Automatic GARCH-family selection, like AutoARIMA for the mean: fits a grid
+    of models with `arch` and keeps the one with the lowest information
+    criterion. `y` must already hold returns (preferably x100).
+    """
+
+    def __init__(
+        self,
+        vols: tuple[str, ...] = ("GARCH", "GJR", "EGARCH"),
+        max_p: int = 2,
+        max_q: int = 2,
+        dists: tuple[str, ...] = ("normal", "t", "skewt"),
+        mean: str = "Zero",
+        ic: str = "bic",
+        simulations: int = 1000,
+        alias: str = "AutoGARCH",
+    ):
+        """
+        Args:
+            vols (tuple[str, ...]): Volatility processes to try: "GARCH",
+                "GJR" (GARCH with o=1) and/or "EGARCH".
+            max_p (int): Largest order of the shocks (ARCH terms) to try.
+            max_q (int): Largest order of the lagged variance (GARCH terms).
+            dists (tuple[str, ...]): Innovation distributions to try.
+            mean (str): Mean model, shared by all candidates.
+            ic (str): Selection criterion: "bic" or "aic".
+            simulations (int): Number of paths for the EGARCH forecast.
+            alias (str): Name of the forecast column.
+        """
+        self.vols = vols
+        self.max_p = max_p
+        self.max_q = max_q
+        self.dists = dists
+        self.mean = mean
+        self.ic = ic
+        self.simulations = simulations
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        best_res, best_ic, best_spec = None, np.inf, None
+        grid = product(
+            self.vols, range(1, self.max_p + 1), range(1, self.max_q + 1), self.dists
+        )
+        for vol, p, q, dist in grid:
+            try:
+                res = arch_model(
+                    y,
+                    mean=self.mean,
+                    vol="EGARCH" if vol == "EGARCH" else "GARCH",
+                    p=p,
+                    o=1 if vol == "GJR" else 0,
+                    q=q,
+                    dist=dist,
+                    rescale=False,
+                ).fit(disp="off", show_warning=False)
+            except Exception:
+                continue
+            if res.convergence_flag != 0:
+                continue
+            value = res.bic if self.ic == "bic" else res.aic
+            if value < best_ic:
+                best_res, best_ic, best_spec = res, value, (vol, p, q, dist)
+        if best_res is None:
+            raise RuntimeError("no GARCH candidate converged")
+        self.selected_ = best_spec
+        fcst = best_res.forecast(
+            horizon=h,
+            method="simulation" if best_spec[0] == "EGARCH" else "analytic",
+            simulations=self.simulations,
+            random_state=np.random.RandomState(0),
+            reindex=False,
+        )
+        return fcst.variance.to_numpy()[-1]
 
 
 class HistoricAverage(Forecaster):

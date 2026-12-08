@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from arch import arch_model
 
-from timecopilot.models.stats import EWMA, GARCH
+from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
 from timecopilot.models.utils.forecaster import VolatilityForecaster
 
 
@@ -75,3 +75,11 @@ def test_ewma_is_flat_and_positive():
     out = EWMA().forecast(_returns(), h=5, freq="D")
     assert EWMA.supported_targets == frozenset({"variance"})
     assert out["EWMA"].nunique() == 1 and (out["EWMA"] > 0).all()
+
+
+def test_autogarch_selects_a_model():
+    model = AutoGARCH(vols=("GARCH", "GJR"), max_p=1, max_q=1, dists=("normal", "t"))
+    out = model.forecast(_returns(), h=3, freq="D")
+    assert AutoGARCH.supported_targets == frozenset({"variance"})
+    assert model.selected_[0] in ("GARCH", "GJR")
+    assert np.isfinite(out["AutoGARCH"]).all() and (out["AutoGARCH"] > 0).all()

@@ -1,7 +1,9 @@
 import os
 from multiprocessing import current_process
 
+import numpy as np
 import pandas as pd
+from arch import arch_model
 from statsforecast import StatsForecast
 from statsforecast.models import (
     _TS as StatsForecastModel,
@@ -41,7 +43,12 @@ from statsforecast.models import (
 )
 from statsforecast.utils import ConformalIntervals
 
-from .utils.forecaster import Forecaster, QuantileConverter, get_seasonality
+from .utils.forecaster import (
+    Forecaster,
+    QuantileConverter,
+    VolatilityForecaster,
+    get_seasonality,
+)
 
 os.environ["NIXTLA_ID_AS_COL"] = "true"
 
@@ -774,6 +781,80 @@ class DynamicOptimizedTheta(Forecaster):
             quantiles=quantiles,
         )
         return fcst_df
+
+
+class GARCH(VolatilityForecaster):
+    """
+    GARCH-family model (via the `arch` library) that forecasts the conditional
+    variance of returns. `y` must already hold returns (preferably x100).
+    Default: GARCH(1,1), zero mean, Student's t innovations.
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self,
+        mean: str = "Zero",
+        lags: int | list[int] = 0,
+        vol: str = "GARCH",
+        p: int | list[int] = 1,
+        o: int = 0,
+        q: int = 1,
+        power=2.0,
+        dist: str = "t",
+        method: str = "analytic",
+        simulations: int = 1000,
+        alias: str = "GARCH",
+    ):
+        """
+        Args:
+            mean (str): Mean model: "Zero", "Constant", "AR", "HAR".
+            lags (int | list[int]): Lags of the mean model (0 if "Constant").
+            vol (str): Volatility process: "GARCH", "ARCH", "EGARCH", ...
+            p (int | list[int]): Order of the symmetric shocks (ARCH terms).
+            o (int): Order of the asymmetric shocks (1 for GJR/TARCH).
+            q (int): Order of the lagged variance (GARCH terms).
+            power (float): 2.0 for GARCH, 1.0 for TARCH.
+            dist (str): Innovations: "normal", "t", "skewt", "ged".
+            method (str): "analytic", "simulation" or "bootstrap".
+            simulations (int): Number of paths when method is not "analytic".
+            alias (str): Name of the forecast column.
+        """
+        self.mean = mean
+        self.lags = lags
+        self.vol = vol
+        self.p = p
+        self.o = o
+        self.q = q
+        self.power = power
+        self.dist = dist
+        self.method = method
+        self.simulations = simulations
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        res = arch_model(
+            y,
+            mean=self.mean,
+            lags=self.lags,
+            vol=self.vol,
+            p=self.p,
+            o=self.o,
+            q=self.q,
+            power=self.power,
+            dist=self.dist,
+            rescale=False,
+        ).fit(disp="off", show_warning=False)
+        if res.convergence_flag != 0:
+            raise RuntimeError("GARCH estimation did not converge")
+        fcst = res.forecast(
+            horizon=h,
+            method=self.method,
+            simulations=self.simulations,
+            random_state=np.random.RandomState(0),
+            reindex=False,
+        )
+        return fcst.variance.to_numpy()[-1]
 
 
 class HistoricAverage(Forecaster):

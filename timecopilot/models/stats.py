@@ -857,6 +857,31 @@ class GARCH(VolatilityForecaster):
         return fcst.variance.to_numpy()[-1]
 
 
+class EWMA(VolatilityForecaster):
+    """
+    RiskMetrics exponentially weighted moving average of squared returns.
+    Baseline for the variance target, like SeasonalNaive for the mean.
+    `y` must already hold returns (preferably x100).
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, lam: float = 0.94, alias: str = "EWMA"):
+        """
+        Args:
+            lam (float): Decay factor, between 0 and 1 (0.94 for daily data).
+            alias (str): Name of the forecast column.
+        """
+        self.lam = lam
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        sigma2 = np.var(y[:30], ddof=1)
+        for r in y:
+            sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
+        return np.full(h, sigma2)
+
+
 class HistoricAverage(Forecaster):
     """
     HistoricAverage model for univariate time series forecasting.

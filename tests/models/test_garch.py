@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 from arch import arch_model
 
-from timecopilot.models.stats import GARCH
+from timecopilot.models.stats import EWMA, GARCH
 from timecopilot.models.utils.forecaster import VolatilityForecaster
 
 
@@ -69,3 +69,9 @@ def test_fallback_to_sample_variance(monkeypatch):
 def test_level_is_refused():
     with pytest.raises(ValueError):
         GARCH().forecast(_returns(), h=2, freq="D", level=[95])
+
+
+def test_ewma_is_flat_and_positive():
+    out = EWMA().forecast(_returns(), h=5, freq="D")
+    assert EWMA.supported_targets == frozenset({"variance"})
+    assert out["EWMA"].nunique() == 1 and (out["EWMA"] > 0).all()

@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import pandas as pd
 from foundationforecast.core.exog.covariates import normalize_exog_strategy
 from foundationforecast.core.forecaster import Forecaster as _Forecaster
@@ -21,6 +23,10 @@ __all__ = [
 
 class Forecaster(_Forecaster):
     """TimeCopilot Forecaster base (extends foundationforecast)."""
+
+    supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
+    """Forecast targets this model can handle (e.g. `"mean"` for the level of
+    the series). Used to pick the models that fit the requested target."""
 
     def _ensure_forecaster_state(self) -> None:
         if not hasattr(self, "exog_strategy"):

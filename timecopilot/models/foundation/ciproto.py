@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class CIProto(_CIProto, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["CIProto"]

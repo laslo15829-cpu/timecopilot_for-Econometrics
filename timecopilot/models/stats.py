@@ -80,6 +80,8 @@ class ADIDA(Forecaster):
     intermittent demand forecasting. Useful for series with many zero values.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "ADIDA",
@@ -166,6 +168,8 @@ class AutoARIMA(Forecaster):
     Moving Average) model using an information criterion (default: AICc).
     Suitable for univariate time series with trend and seasonality.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -386,6 +390,8 @@ class AutoCES(Forecaster):
     univariate time series with trend and seasonality.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         season_length: int | None = None,
@@ -485,6 +491,8 @@ class AutoETS(Forecaster):
     model using an information criterion (default: AICc). Suitable for
     univariate time series with trend and seasonality.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -592,6 +600,8 @@ class CrostonClassic(Forecaster):
     CrostonClassic model for intermittent demand forecasting.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "CrostonClassic",
@@ -678,6 +688,8 @@ class DynamicOptimizedTheta(Forecaster):
     """
     Dynamic Optimized Theta model for univariate time series forecasting.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -769,6 +781,8 @@ class HistoricAverage(Forecaster):
     HistoricAverage model for univariate time series forecasting.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "HistoricAverage",
@@ -857,6 +871,8 @@ class IMAPA(Forecaster):
     intermittent demand forecasting. Useful for series with many zero values.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "IMAPA",
@@ -943,6 +959,8 @@ class SeasonalNaive(Forecaster):
     """
     SeasonalNaive model for univariate time series forecasting.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -1034,6 +1052,8 @@ class Theta(Forecaster):
     Theta model for univariate time series forecasting.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         season_length: int | None = None,
@@ -1123,6 +1143,8 @@ class ZeroModel(Forecaster):
     """
     ZeroModel model for univariate time series forecasting.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,

@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class FlowState(_FlowState, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["FlowState"]

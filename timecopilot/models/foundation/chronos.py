@@ -5,7 +5,7 @@ from ..utils.forecaster import Forecaster
 
 
 class Chronos(_Chronos, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["Chronos", "ChronosFinetuningConfig"]

@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class TimesFM(_TimesFM, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["TimesFM"]

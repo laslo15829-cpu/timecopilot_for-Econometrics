@@ -5,7 +5,7 @@ from ..utils.forecaster import Forecaster
 
 
 class TimeGPT(_TimeGPT, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["TimeGPT", "TimeGPTFinetuningConfig"]

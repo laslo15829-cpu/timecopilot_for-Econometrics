@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class Moirai(_Moirai, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["Moirai"]

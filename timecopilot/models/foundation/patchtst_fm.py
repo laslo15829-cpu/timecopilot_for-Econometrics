@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class PatchTSTFM(_PatchTSTFM, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["PatchTSTFM"]

@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class TiRex(_TiRex, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["TiRex"]

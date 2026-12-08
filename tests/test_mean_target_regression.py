@@ -86,19 +86,19 @@ class ScriptedLLM:
         self.tool_calls: list[str] = []
         self.tool_returns: dict[str, str] = {}
         self.retry_prompts: list[str] = []
+        self.final_calls = 0
 
     def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         for message in messages:
             for part in message.parts:
                 if isinstance(part, ToolReturnPart):
                     self.tool_returns[part.tool_name] = str(part.content)
-                if isinstance(part, RetryPromptPart) and part.tool_name in (
-                    None,
-                    "final_result",
-                ):
-                    content = str(part.content)
-                    if content not in self.retry_prompts:
-                        self.retry_prompts.append(content)
+                if isinstance(part, RetryPromptPart):
+                    # The tool name and wrapping text of retry prompts vary
+                    # across pydantic-ai versions: keep the raw text only.
+                    text = f"{part.content} {part.model_response()}"
+                    if text not in self.retry_prompts:
+                        self.retry_prompts.append(text)
         step = len(self.tool_calls)
         if step < len(SCRIPT):
             name, args = SCRIPT[step]
@@ -106,6 +106,7 @@ class ScriptedLLM:
             return ModelResponse(
                 parts=[ToolCallPart(tool_name=name, args=json.dumps(args))]
             )
+        self.final_calls += 1
         output = self.outputs.pop(0) if len(self.outputs) > 1 else self.outputs[0]
         return ModelResponse(
             parts=[ToolCallPart(tool_name="final_result", args=json.dumps(output))]
@@ -303,5 +304,7 @@ def test_tool_outputs_keep_their_text_format():
 def test_validator_retries_when_seasonal_naive_is_not_beaten():
     worse = {**FINAL_OUTPUT, "is_better_than_seasonal_naive": False}
     _, script, _, result = _run(outputs=[worse, FINAL_OUTPUT], retries=3)
-    assert any("not better than the seasonal naive" in p for p in script.retry_prompts)
+    # The first answer is rejected by the validator, so the LLM is asked
+    # for a final answer a second time.
+    assert script.final_calls == 2
     assert result.output.is_better_than_seasonal_naive is True

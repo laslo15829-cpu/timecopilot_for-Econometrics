@@ -5,6 +5,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
@@ -22,6 +23,21 @@ warnings.simplefilter(
     action="ignore",
     category=FutureWarning,
 )
+
+
+def qlike(
+    df: pd.DataFrame,
+    models: list[str],
+    id_col: str = "unique_id",
+    target_col: str = "y",
+    cutoff_col: str = "cutoff",
+) -> pd.DataFrame:
+    """QLIKE loss of variance forecasts, with y**2 as realized variance."""
+    realized = df[target_col] ** 2
+    res = df[[id_col]].copy()
+    for model in models:
+        res[model] = np.log(df[model]) + realized / df[model]
+    return res.groupby(id_col, observed=True)[models].mean().reset_index()
 
 
 class DatasetParams(BaseModel):
@@ -111,11 +127,12 @@ class ExperimentDatasetParser:
     def _finalize_params(
         params: DatasetParams,
         df: pd.DataFrame,
+        target: str = "mean",
     ) -> "ExperimentDataset":
         params.freq = params.freq or maybe_infer_freq(df, freq=None)
         params.seasonality = params.seasonality or get_seasonality(params.freq)
         params.h = params.h or 2 * params.seasonality
-        return ExperimentDataset(df=df, **params.dict())
+        return ExperimentDataset(df=df, target=target, **params.dict())
 
     @staticmethod
     def _build_params(
@@ -143,6 +160,7 @@ class ExperimentDatasetParser:
         h: int | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str = "mean",
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (
@@ -151,7 +169,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df)
+        return self._finalize_params(params, df, target)
 
     async def parse_async(
         self,
@@ -160,6 +178,7 @@ class ExperimentDatasetParser:
         h: int | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str = "mean",
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (
@@ -168,7 +187,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df)
+        return self._finalize_params(params, df, target)
 
 
 @dataclass
@@ -177,6 +196,7 @@ class ExperimentDataset:
     freq: str
     h: int
     seasonality: int
+    target: str = "mean"
 
     def evaluate_forecast_df(
         self,
@@ -194,11 +214,14 @@ class ExperimentDataset:
                 print(forecast_df.loc[forecast_df[model].isna()]["unique_id"].unique())
                 raise ValueError(f"model {model} has NaN values")
 
-        partial_mase = partial(mase, seasonality=self.seasonality)
+        if self.target == "variance":
+            metrics = [qlike]
+        else:
+            metrics = [partial(mase, seasonality=self.seasonality)]
         eval_df = evaluate(
             df=forecast_df,
             train_df=self.df,
-            metrics=[partial_mase],
+            metrics=metrics,
             models=models,
         )
         return eval_df

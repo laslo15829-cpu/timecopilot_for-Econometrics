@@ -1109,8 +1109,9 @@ class TimeCopilot:
             output: ForecastAgentOutput,
         ) -> ForecastAgentOutput:
             if not output.is_better_than_seasonal_naive:
+                baseline = "EWMA" if ctx.deps.target == "variance" else "seasonal naive"
                 raise ModelRetry(
-                    "The selected model is not better than the seasonal naive model. "
+                    f"The selected model is not better than the {baseline} model. "
                     "Please try again with a different model."
                     "The cross-validation results are: "
                     f"{output.model_comparison}"

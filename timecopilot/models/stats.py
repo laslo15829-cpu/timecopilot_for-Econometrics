@@ -1,7 +1,10 @@
 import os
+from itertools import product
 from multiprocessing import current_process
 
+import numpy as np
 import pandas as pd
+from arch import arch_model
 from statsforecast import StatsForecast
 from statsforecast.models import (
     _TS as StatsForecastModel,
@@ -41,7 +44,12 @@ from statsforecast.models import (
 )
 from statsforecast.utils import ConformalIntervals
 
-from .utils.forecaster import Forecaster, QuantileConverter, get_seasonality
+from .utils.forecaster import (
+    Forecaster,
+    QuantileConverter,
+    VolatilityForecaster,
+    get_seasonality,
+)
 
 os.environ["NIXTLA_ID_AS_COL"] = "true"
 
@@ -79,6 +87,8 @@ class ADIDA(Forecaster):
     ADIDA (Aggregate-Disaggregate Intermittent Demand Approach) model for
     intermittent demand forecasting. Useful for series with many zero values.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -166,6 +176,8 @@ class AutoARIMA(Forecaster):
     Moving Average) model using an information criterion (default: AICc).
     Suitable for univariate time series with trend and seasonality.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -386,6 +398,8 @@ class AutoCES(Forecaster):
     univariate time series with trend and seasonality.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         season_length: int | None = None,
@@ -485,6 +499,8 @@ class AutoETS(Forecaster):
     model using an information criterion (default: AICc). Suitable for
     univariate time series with trend and seasonality.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -592,6 +608,8 @@ class CrostonClassic(Forecaster):
     CrostonClassic model for intermittent demand forecasting.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "CrostonClassic",
@@ -679,6 +697,8 @@ class DynamicOptimizedTheta(Forecaster):
     Dynamic Optimized Theta model for univariate time series forecasting.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         season_length: int | None = None,
@@ -764,10 +784,187 @@ class DynamicOptimizedTheta(Forecaster):
         return fcst_df
 
 
+class GARCH(VolatilityForecaster):
+    """
+    GARCH-family model (via the `arch` library) that forecasts the conditional
+    variance of returns. `y` must already hold returns (preferably x100).
+    Default: GARCH(1,1), zero mean, Student's t innovations.
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self,
+        mean: str = "Zero",
+        lags: int | list[int] = 0,
+        vol: str = "GARCH",
+        p: int | list[int] = 1,
+        o: int = 0,
+        q: int = 1,
+        power=2.0,
+        dist: str = "t",
+        method: str = "analytic",
+        simulations: int = 1000,
+        alias: str = "GARCH",
+    ):
+        """
+        Args:
+            mean (str): Mean model: "Zero", "Constant", "AR", "HAR".
+            lags (int | list[int]): Lags of the mean model (0 if "Constant").
+            vol (str): Volatility process: "GARCH", "ARCH", "EGARCH", ...
+            p (int | list[int]): Order of the symmetric shocks (ARCH terms).
+            o (int): Order of the asymmetric shocks (1 for GJR/TARCH).
+            q (int): Order of the lagged variance (GARCH terms).
+            power (float): 2.0 for GARCH, 1.0 for TARCH.
+            dist (str): Innovations: "normal", "t", "skewt", "ged".
+            method (str): "analytic", "simulation" or "bootstrap".
+            simulations (int): Number of paths when method is not "analytic".
+            alias (str): Name of the forecast column.
+        """
+        self.mean = mean
+        self.lags = lags
+        self.vol = vol
+        self.p = p
+        self.o = o
+        self.q = q
+        self.power = power
+        self.dist = dist
+        self.method = method
+        self.simulations = simulations
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        res = arch_model(
+            y,
+            mean=self.mean,
+            lags=self.lags,
+            vol=self.vol,
+            p=self.p,
+            o=self.o,
+            q=self.q,
+            power=self.power,
+            dist=self.dist,
+            rescale=False,
+        ).fit(disp="off", show_warning=False)
+        if res.convergence_flag != 0:
+            raise RuntimeError("GARCH estimation did not converge")
+        fcst = res.forecast(
+            horizon=h,
+            method=self.method,
+            simulations=self.simulations,
+            random_state=np.random.RandomState(0),
+            reindex=False,
+        )
+        return fcst.variance.to_numpy()[-1]
+
+
+class EWMA(VolatilityForecaster):
+    """
+    RiskMetrics exponentially weighted moving average of squared returns.
+    Baseline for the variance target, like SeasonalNaive for the mean.
+    `y` must already hold returns (preferably x100).
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, lam: float = 0.94, alias: str = "EWMA"):
+        """
+        Args:
+            lam (float): Decay factor, between 0 and 1 (0.94 for daily data).
+            alias (str): Name of the forecast column.
+        """
+        self.lam = lam
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        sigma2 = np.var(y[:30], ddof=1)
+        for r in y:
+            sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
+        return np.full(h, sigma2)
+
+
+class AutoGARCH(VolatilityForecaster):
+    """
+    Automatic GARCH-family selection, like AutoARIMA for the mean: fits a grid
+    of models with `arch` and keeps the one with the lowest information
+    criterion. `y` must already hold returns (preferably x100).
+    """
+
+    def __init__(
+        self,
+        vols: tuple[str, ...] = ("GARCH", "GJR", "EGARCH"),
+        max_p: int = 2,
+        max_q: int = 2,
+        dists: tuple[str, ...] = ("normal", "t", "skewt"),
+        mean: str = "Zero",
+        ic: str = "bic",
+        simulations: int = 1000,
+        alias: str = "AutoGARCH",
+    ):
+        """
+        Args:
+            vols (tuple[str, ...]): Volatility processes to try: "GARCH",
+                "GJR" (GARCH with o=1) and/or "EGARCH".
+            max_p (int): Largest order of the shocks (ARCH terms) to try.
+            max_q (int): Largest order of the lagged variance (GARCH terms).
+            dists (tuple[str, ...]): Innovation distributions to try.
+            mean (str): Mean model, shared by all candidates.
+            ic (str): Selection criterion: "bic" or "aic".
+            simulations (int): Number of paths for the EGARCH forecast.
+            alias (str): Name of the forecast column.
+        """
+        self.vols = vols
+        self.max_p = max_p
+        self.max_q = max_q
+        self.dists = dists
+        self.mean = mean
+        self.ic = ic
+        self.simulations = simulations
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        best_res, best_ic, best_spec = None, np.inf, None
+        grid = product(
+            self.vols, range(1, self.max_p + 1), range(1, self.max_q + 1), self.dists
+        )
+        for vol, p, q, dist in grid:
+            try:
+                res = arch_model(
+                    y,
+                    mean=self.mean,
+                    vol="EGARCH" if vol == "EGARCH" else "GARCH",
+                    p=p,
+                    o=1 if vol == "GJR" else 0,
+                    q=q,
+                    dist=dist,
+                    rescale=False,
+                ).fit(disp="off", show_warning=False)
+            except Exception:
+                continue
+            if res.convergence_flag != 0:
+                continue
+            value = res.bic if self.ic == "bic" else res.aic
+            if value < best_ic:
+                best_res, best_ic, best_spec = res, value, (vol, p, q, dist)
+        if best_res is None:
+            raise RuntimeError("no GARCH candidate converged")
+        self.selected_ = best_spec
+        fcst = best_res.forecast(
+            horizon=h,
+            method="simulation" if best_spec[0] == "EGARCH" else "analytic",
+            simulations=self.simulations,
+            random_state=np.random.RandomState(0),
+            reindex=False,
+        )
+        return fcst.variance.to_numpy()[-1]
+
+
 class HistoricAverage(Forecaster):
     """
     HistoricAverage model for univariate time series forecasting.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -857,6 +1054,8 @@ class IMAPA(Forecaster):
     intermittent demand forecasting. Useful for series with many zero values.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "IMAPA",
@@ -943,6 +1142,8 @@ class SeasonalNaive(Forecaster):
     """
     SeasonalNaive model for univariate time series forecasting.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -1034,6 +1235,8 @@ class Theta(Forecaster):
     Theta model for univariate time series forecasting.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         season_length: int | None = None,
@@ -1123,6 +1326,8 @@ class ZeroModel(Forecaster):
     """
     ZeroModel model for univariate time series forecasting.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,

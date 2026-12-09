@@ -23,6 +23,8 @@ class Prophet(ProphetBase, ParallelForecaster):
     for more details.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "Prophet",

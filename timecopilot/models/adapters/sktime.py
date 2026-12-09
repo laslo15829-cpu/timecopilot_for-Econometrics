@@ -26,6 +26,8 @@ class SKTimeAdapter(Forecaster):
     for more details.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         model,

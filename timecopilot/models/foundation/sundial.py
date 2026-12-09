@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class Sundial(_Sundial, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["Sundial"]

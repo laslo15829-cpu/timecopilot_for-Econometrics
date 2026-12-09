@@ -37,10 +37,13 @@ from .models.adapters.sktime import SKTimeAdapter
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
+    EWMA,
+    GARCH,
     IMAPA,
     AutoARIMA,
     AutoCES,
     AutoETS,
+    AutoGARCH,
     CrostonClassic,
     DynamicOptimizedTheta,
     HistoricAverage,
@@ -63,6 +66,12 @@ DEFAULT_MODELS: list[Forecaster] = [
     Theta(),
     ZeroModel(),
     Prophet(),
+]
+
+DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
+    GARCH(),
+    AutoGARCH(),
+    EWMA(),
 ]
 
 TSFEATURES: dict[str, Callable] = {
@@ -433,7 +442,7 @@ class TimeCopilot:
         """
 
         if forecasters is None:
-            forecasters = DEFAULT_MODELS
+            forecasters = DEFAULT_MODELS + DEFAULT_VARIANCE_MODELS
         combined_forecasters = []
         sktime_forecasters = []
         for f in forecasters:
@@ -452,9 +461,16 @@ class TimeCopilot:
             adapted = SKTimeAdapter(f, alias=alias)
             combined_forecasters.append(adapted)
         forecasters = combined_forecasters
-        self.forecasters = {forecaster.alias: forecaster for forecaster in forecasters}
+        self.forecasters = {
+            f.alias: f for f in forecasters if "mean" in f.supported_targets
+        }
         if "SeasonalNaive" not in self.forecasters:
             self.forecasters["SeasonalNaive"] = SeasonalNaive()
+        self.variance_forecasters = {
+            f.alias: f for f in forecasters if "variance" in f.supported_targets
+        }
+        if "EWMA" not in self.variance_forecasters:
+            self.variance_forecasters["EWMA"] = EWMA()
         self.system_prompt = f"""
         You're a forecasting expert. You will be given a time series 
         as a list of numbers and your task is to determine the best model for it. 
@@ -983,13 +999,14 @@ class TimeCopilot:
                 Text representation of evaluation metrics for the models.
             """
             callable_models = []
+            available = self._models_for(ctx.deps.target)
             for str_model in models:
-                if str_model not in self.forecasters:
+                if str_model not in available:
                     raise ModelRetry(
                         f"Model {str_model} is not available. Available models are: "
-                        f"{', '.join(self.forecasters.keys())}"
+                        f"{', '.join(available.keys())}"
                     )
-                callable_models.append(self.forecasters[str_model])
+                callable_models.append(available[str_model])
             forecaster = TimeCopilotForecaster(models=callable_models)
             fcst_cv = forecaster.cross_validation(
                 df=ctx.deps.df,
@@ -1021,7 +1038,13 @@ class TimeCopilot:
             Returns:
                 Text representation of the generated forecast.
             """
-            callable_model = self.forecasters[model]
+            available = self._models_for(ctx.deps.target)
+            if model not in available:
+                raise ModelRetry(
+                    f"Model {model} is not available. Available models are: "
+                    f"{', '.join(available.keys())}"
+                )
+            callable_model = available[model]
             forecaster = TimeCopilotForecaster(models=[callable_model])
             fcst_df = forecaster.forecast(
                 df=ctx.deps.df,
@@ -1044,6 +1067,10 @@ class TimeCopilot:
                 model: The model to use for anomaly detection
                 level: Confidence level for anomaly detection (default: 95)
             """
+            if ctx.deps.target == "variance":
+                raise ModelRetry(
+                    "Anomaly detection is not available for the variance target yet."
+                )
             callable_model = self.forecasters[model]
             anomalies_df = callable_model.detect_anomalies(
                 df=ctx.deps.df,
@@ -1082,13 +1109,19 @@ class TimeCopilot:
             output: ForecastAgentOutput,
         ) -> ForecastAgentOutput:
             if not output.is_better_than_seasonal_naive:
+                baseline = "EWMA" if ctx.deps.target == "variance" else "seasonal naive"
                 raise ModelRetry(
-                    "The selected model is not better than the seasonal naive model. "
+                    f"The selected model is not better than the {baseline} model. "
                     "Please try again with a different model."
                     "The cross-validation results are: "
                     f"{output.model_comparison}"
                 )
             return output
+
+    def _models_for(self, target: str) -> dict[str, Forecaster]:
+        if target == "variance":
+            return self.variance_forecasters
+        return self.forecasters
 
     def _should_rerun_workflow(self, h: int | None, freq: str | None) -> bool:
         """Check if parameters have changed and workflow should be re-run."""

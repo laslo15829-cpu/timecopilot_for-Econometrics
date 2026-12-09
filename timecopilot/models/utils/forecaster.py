@@ -1,3 +1,6 @@
+from typing import ClassVar
+
+import numpy as np
 import pandas as pd
 from foundationforecast.core.exog.covariates import normalize_exog_strategy
 from foundationforecast.core.forecaster import Forecaster as _Forecaster
@@ -12,6 +15,7 @@ from foundationforecast.core.forecaster import (
 __all__ = [
     "Forecaster",
     "QuantileConverter",
+    "VolatilityForecaster",
     "_DataProcessor",
     "get_seasonality",
     "maybe_convert_col_to_datetime",
@@ -21,6 +25,10 @@ __all__ = [
 
 class Forecaster(_Forecaster):
     """TimeCopilot Forecaster base (extends foundationforecast)."""
+
+    supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
+    """Forecast targets this model can handle (e.g. `"mean"` for the level of
+    the series). Used to pick the models that fit the requested target."""
 
     def _ensure_forecaster_state(self) -> None:
         if not hasattr(self, "exog_strategy"):
@@ -55,3 +63,70 @@ class Forecaster(_Forecaster):
     @staticmethod
     def _maybe_infer_freq(df: pd.DataFrame, freq: str | None) -> str:
         return maybe_infer_freq(df, freq)
+
+
+class VolatilityForecaster(Forecaster):
+    """Base for the models that forecast the conditional variance of returns.
+
+    `df["y"]` must already hold returns (preferably in percent). Subclasses
+    only implement `_forecast_variance(y, h)`: the estimation and forecast for
+    one series. This class handles everything they share: the target tag, the
+    loop over the series, the future dates and the fallback.
+    """
+
+    supported_targets: ClassVar[frozenset[str]] = frozenset({"variance"})
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        """Return the `h` forecast variances of one series of returns `y`."""
+        raise NotImplementedError
+
+    def forecast(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        level: list[int | float] | None = None,
+        quantiles: list[float] | None = None,
+    ) -> pd.DataFrame:
+        """Forecast the conditional variance of the returns of each series.
+
+        Args:
+            df (pd.DataFrame): Columns "unique_id", "ds" and "y" (returns).
+            h (int): Forecast horizon.
+            freq (str, optional): Frequency of the data. Inferred if None.
+            level (list[int | float], optional): Not supported: must be None.
+            quantiles (list[float], optional): Not supported: must be None.
+
+        Returns:
+            pd.DataFrame: Columns "unique_id", "ds" and the alias column, which
+                holds the forecast variance of the returns.
+        """
+        if level is not None or quantiles is not None:
+            raise ValueError(
+                f"{self.alias} forecasts a variance: level and quantiles "
+                "are not supported."
+            )
+        inferred_freq = self._maybe_infer_freq(df, freq)
+        offset = pd.tseries.frequencies.to_offset(inferred_freq)
+        df = maybe_convert_col_to_datetime(df, "ds").sort_values(["unique_id", "ds"])
+        out = []
+        for uid, series in df.groupby("unique_id", sort=False):
+            y = series["y"].to_numpy(dtype=float)
+            try:
+                variance = np.asarray(self._forecast_variance(y, h), dtype=float)
+                if variance.shape != (h,) or not np.all(np.isfinite(variance)):
+                    raise RuntimeError("invalid variance forecast")
+            except Exception:
+                # Fallback: the sample variance of the returns, flat over h.
+                variance = np.full(h, np.var(y, ddof=1))
+            last_ds = pd.Timestamp(series["ds"].iloc[-1])
+            out.append(
+                pd.DataFrame(
+                    {
+                        "unique_id": uid,
+                        "ds": pd.date_range(last_ds, periods=h + 1, freq=offset)[1:],
+                        self.alias: variance,
+                    }
+                )
+            )
+        return pd.concat(out, ignore_index=True)

@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class Kumo(_Kumo, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["Kumo"]

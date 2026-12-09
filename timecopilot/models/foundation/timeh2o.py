@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class TimeH2O(_TimeH2O, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["TimeH2O"]

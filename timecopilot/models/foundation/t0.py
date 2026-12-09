@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class T0(_T0, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["T0"]

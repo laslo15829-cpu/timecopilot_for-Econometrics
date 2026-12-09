@@ -55,6 +55,8 @@ class AutoNHITS(Forecaster):
         - AutoNHITS requires a minimum length for some frequencies.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "AutoNHITS",
@@ -165,6 +167,8 @@ class AutoTFT(Forecaster):
         - AutoTFT requires a minimum length for some frequencies.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "AutoTFT",
@@ -273,6 +277,8 @@ class AutoNBEATS(Forecaster):
             supported; use `quantiles` instead.
         - AutoNBEATS requires a minimum length for some frequencies.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -386,6 +392,8 @@ class AutoDeepAR(Forecaster):
         - AutoDeepAR requires a minimum length for some frequencies.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "AutoDeepAR",
@@ -495,6 +503,8 @@ class AutoPatchTST(Forecaster):
             supported; use `quantiles` instead.
         - AutoPatchTST requires a minimum length for some frequencies.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,

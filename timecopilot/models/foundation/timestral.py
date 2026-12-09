@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class Timestral(_Timestral, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["Timestral"]

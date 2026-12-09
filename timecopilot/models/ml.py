@@ -86,6 +86,8 @@ class AutoLGBM(Forecaster):
         - AutoLGBM requires a minimum length for some frequencies.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "AutoLGBM",
@@ -169,6 +171,8 @@ class AutoLinearRegression(Forecaster):
         - Level is not supported. Use `quantiles` for probabilistic forecasts.
         - AutoLinearRegression requires a minimum length for some frequencies.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -255,6 +259,8 @@ class AutoXGBoost(Forecaster):
         - Requires the `xgboost` package to be installed.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "AutoXGBoost",
@@ -338,6 +344,8 @@ class AutoRidge(Forecaster):
         - Level is not supported. Use `quantiles` for probabilistic forecasts.
         - AutoRidge requires a minimum length for some frequencies.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -423,6 +431,8 @@ class AutoLasso(Forecaster):
         - AutoLasso requires a minimum length for some frequencies.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "AutoLasso",
@@ -506,6 +516,8 @@ class AutoElasticNet(Forecaster):
         - Level is not supported. Use `quantiles` for probabilistic forecasts.
         - AutoElasticNet requires a minimum length for some frequencies.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,
@@ -591,6 +603,8 @@ class AutoRandomForest(Forecaster):
         - AutoRandomForest requires a minimum length for some frequencies.
     """
 
+    supported_targets = frozenset({"mean"})
+
     def __init__(
         self,
         alias: str = "AutoRandomForest",
@@ -675,6 +689,8 @@ class AutoCatboost(Forecaster):
         - AutoCatboost requires a minimum length for some frequencies.
         - Requires the `catboost` package to be installed.
     """
+
+    supported_targets = frozenset({"mean"})
 
     def __init__(
         self,

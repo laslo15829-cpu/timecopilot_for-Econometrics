@@ -4,7 +4,7 @@ from ..utils.forecaster import Forecaster
 
 
 class Tafsut(_Tafsut, Forecaster):
-    pass
+    supported_targets = frozenset({"mean"})
 
 
 __all__ = ["Tafsut"]

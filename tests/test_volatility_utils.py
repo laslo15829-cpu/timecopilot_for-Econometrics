@@ -1,0 +1,177 @@
+import numpy as np
+import pandas as pd
+from arch.univariate import GARCH as GARCHVol
+from arch.univariate import StudentsT, ZeroMean
+
+from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
+from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
+from timecopilot.utils.volatility import (
+    add_risk_columns,
+    christoffersen,
+    dm_summary,
+    factual_text,
+    half_life,
+    looks_like_prices,
+    mcs_summary,
+    one_step_forecasts,
+    persistence,
+    price_warning,
+    qlike_pointwise,
+    variance_diagnostics,
+)
+
+
+def _returns(n=1500, seed=0):
+    sim = ZeroMean(volatility=GARCHVol(), distribution=StudentsT(seed=seed))
+    return sim.simulate([0.05, 0.1, 0.85, 6], n)["data"].to_numpy()
+
+
+def test_looks_like_prices():
+    r = _returns()
+    assert not looks_like_prices(r)
+    assert looks_like_prices(100 * np.exp(np.cumsum(r / 100)))
+
+
+def test_price_warning_names_the_series():
+    r = _returns(300)
+    df = pd.DataFrame(
+        {
+            "unique_id": ["S_RET"] * 300 + ["S_PX"] * 300,
+            "ds": list(pd.bdate_range("2024-01-01", periods=300)) * 2,
+            "y": np.r_[r, 100 * np.exp(np.cumsum(r / 100))],
+        }
+    )
+    warning = price_warning(df)
+    assert "S_PX" in warning and "S_RET" not in warning
+
+
+def test_var_and_es_from_arch_laws():
+    f = pd.DataFrame({"unique_id": ["a", "b"], "ds": ["2024-01-01"] * 2, "M": 1.0})
+    out = add_risk_columns(f, "M", {"b": {"nu": 5.07}}, alpha=0.01)
+    assert abs(out["M-VaR-99"].iloc[0] - 2.326) < 1e-3  # normal
+    assert abs(out["M-ES-99"].iloc[0] - 2.665) < 1e-3
+    assert out["M-ES-99"].iloc[1] > out["M-ES-99"].iloc[0]  # Student: fatter tail
+
+
+def test_fitted_params_are_kept():
+    df = pd.DataFrame(
+        {
+            "unique_id": "s",
+            "ds": pd.bdate_range("2024-01-01", periods=1500),
+            "y": _returns(),
+        }
+    )
+    g = GARCH()
+    g.forecast(df, h=5, freq="B")
+    p = g.fitted_params_["s"]
+    assert {"omega", "alpha[1]", "beta[1]", "nu"} <= set(p)
+    assert 0.9 < persistence(p) < 1 and half_life(persistence(p)) > 5
+    e = EWMA()
+    e.forecast(df, h=5, freq="B")
+    assert persistence(e.fitted_params_["s"]) == 1
+    eg = GARCH(vol="EGARCH")
+    eg.forecast(df, h=5, freq="B")
+    p = eg.fitted_params_["s"]
+    assert p["egarch"] == 1.0 and persistence(p) == p["beta[1]"]
+
+
+def test_factual_text_has_only_numbers():
+    from types import SimpleNamespace
+
+    fcst = pd.DataFrame(
+        {
+            "unique_id": "s",
+            "ds": pd.bdate_range("2024-01-01", periods=2),
+            "M": [1.0, 1.21],
+        }
+    )
+    params = {"s": {"omega": 0.05, "alpha[1]": 0.1, "beta[1]": 0.85}}
+    result = SimpleNamespace(
+        output=SimpleNamespace(selected_model="M"),
+        features_df=None,
+        eval_df=pd.DataFrame({"metric": ["qlike"], "M": [1.2], "EWMA": [1.3]}),
+        fcst_df=add_risk_columns(fcst, "M", params, alpha=0.01),
+        fitted_params=params,
+    )
+    text = factual_text(result)
+    assert text["model_comparison"] == (
+        "QLIKE (lower is better): M=1.2000, EWMA=1.3000. Lowest: M."
+    )
+    assert "persistence=0.9500" in text["risk_analysis"]
+    assert "s 2024-01-02: sigma=1.1000, M-VaR-99=2.5590" in text["risk_analysis"]
+
+
+def test_one_step_forecasts_keep_the_parameters_fixed():
+    y = _returns(800)
+    g = GARCH()
+    f = one_step_forecasts(g, y, 100)
+    assert f.shape == (100,)
+    # the first forecast is the one-day forecast of the model fitted on y[:700]
+    assert np.isclose(f[0], GARCH()._forecast_variance(y[:700], 1)[0])
+    # then the GARCH(1,1) recursion with the same parameters
+    p = g._last_params
+    w, a, b = p["omega"], p["alpha[1]"], p["beta[1]"]
+    assert np.allclose(f[1:], w + a * y[700:799] ** 2 + b * f[:-1])
+    # EWMA: the last forecast is the EWMA forecast made the day before
+    e = one_step_forecasts(EWMA(), y, 100)
+    assert np.isclose(e[-1], EWMA()._forecast_variance(y[:-1], 1)[0])
+    # AutoGARCH: forecasts with the specification chosen on y[:700]
+    auto = AutoGARCH()
+    assert np.all(one_step_forecasts(auto, y, 100) > 0) and auto.selected_
+
+
+def _cv_and_eval():
+    y = np.random.default_rng(0).normal(0, 1, 250)
+    cv = pd.DataFrame({"y": y, "GOOD": 1.0, "BAD": 4.0, "EWMA": 1.1})
+    models = ["GOOD", "BAD", "EWMA"]
+    means = {m: [qlike_pointwise(y, cv[m]).mean()] for m in models}
+    return cv, pd.DataFrame({"metric": ["qlike"], **means}), models
+
+
+def test_dm_summary():
+    cv, eval_df, models = _cv_and_eval()
+    text = dm_summary(cv, eval_df, models)
+    assert "GOOD vs EWMA" in text and "GOOD vs BAD" not in text
+
+
+def test_mcs_summary():
+    cv, _, models = _cv_and_eval()
+    text = mcs_summary(cv, models)
+    included = text.split(":")[1].split(".")[0]
+    assert "GOOD" in included and "BAD" not in included
+
+
+def test_mcs_with_identical_forecasts():
+    cv, _, models = _cv_and_eval()
+    cv["SAME"] = cv["GOOD"]
+    text = mcs_summary(cv, models + ["SAME"])
+    assert "GOOD p=1.000" in text and "SAME p=1.000" in text
+
+
+def test_arch_lm_separates_garch_from_noise():
+    assert variance_diagnostics(_returns())["arch_lm"] < 0.01
+    noise = np.random.default_rng(1).normal(size=1500)
+    assert variance_diagnostics(noise)["arch_lm"] > 0.05
+
+
+def test_christoffersen():
+    hits = np.zeros(250, dtype=bool)
+    hits[[20, 90, 160]] = True  # 3 exceedances, about the 2.5 expected at 1%
+    assert christoffersen(hits)[1] > 0.05
+    hits[100:110] = True  # 13 exceedances, ten in a row
+    assert christoffersen(hits)[1] < 0.01
+
+
+def test_target_priority():
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2024-01-01", periods=300), "y": 0.0}
+    )
+
+    def finalize(query_target, explicit):
+        params = DatasetParams(freq="B", h=5, seasonality=5, target=query_target)
+        return ExperimentDatasetParser._finalize_params(params, df, explicit).target
+
+    assert finalize("variance", None) == "variance"  # read from the query
+    assert finalize("variance", "mean") == "mean"  # explicit wins
+    assert finalize("volatility", None) == "mean"  # nonsense ignored
+    assert finalize(None, None) == "mean"  # default

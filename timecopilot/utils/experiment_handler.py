@@ -47,6 +47,13 @@ class DatasetParams(BaseModel):
     seasonality: int | None = Field(
         description="The seasonal period of the data", default=None
     )
+    target: str | None = Field(
+        description=(
+            '"variance" if the user asks about volatility, variance, risk or VaR; '
+            '"mean" if they ask about the level of the series; None otherwise'
+        ),
+        default=None,
+    )
 
 
 class ExperimentDatasetParser:
@@ -71,6 +78,8 @@ class ExperimentDatasetParser:
         - h: number of periods to forecast (integer). E.g. “12 months,” “next 30 days.”
         - freq: frequency of the data (string). It's usually a pandas frequency string.
         - seasonality: seasonal period (integer), e.g. 7, 12, 52.
+        - target: "variance" if the user asks about volatility, variance, risk
+          or VaR of returns; "mean" if they ask about the level of the series.
 
         If any parameter is not mentioned, use None.
 
@@ -127,12 +136,14 @@ class ExperimentDatasetParser:
     def _finalize_params(
         params: DatasetParams,
         df: pd.DataFrame,
-        target: str = "mean",
+        target: str | None = None,
     ) -> "ExperimentDataset":
         params.freq = params.freq or maybe_infer_freq(df, freq=None)
         params.seasonality = params.seasonality or get_seasonality(params.freq)
         params.h = params.h or 2 * params.seasonality
-        return ExperimentDataset(df=df, target=target, **params.dict())
+        from_query = params.target if params.target in ("mean", "variance") else None
+        params.target = target or from_query or "mean"
+        return ExperimentDataset(df=df, **params.dict())
 
     @staticmethod
     def _build_params(
@@ -160,7 +171,7 @@ class ExperimentDatasetParser:
         h: int | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (
@@ -178,7 +189,7 @@ class ExperimentDatasetParser:
         h: int | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (

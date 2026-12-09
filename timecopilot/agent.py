@@ -1,3 +1,4 @@
+import warnings
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -52,6 +53,18 @@ from .models.stats import (
     ZeroModel,
 )
 from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
+from .utils.volatility import (
+    add_risk_columns,
+    backtest_summary,
+    describe_params,
+    dm_summary,
+    factual_text,
+    mcs_summary,
+    one_step_cv,
+    price_warning,
+    var_backtest,
+    variance_diagnostics,
+)
 
 DEFAULT_MODELS: list[Forecaster] = [
     ADIDA(),
@@ -81,7 +94,20 @@ forecasts their conditional variance. This overrides the system prompt:
 - The baseline is EWMA (not SeasonalNaive) and the metric is QLIKE (lower is
   better), not MASE.
 - is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
-- Skip detect_anomalies_tool: it is not available for this target.
+- Start with variance_diagnostics_tool instead of tsfeatures_tool.
+- cross_validation_tool compares one-day-ahead forecasts over the last 250
+  days and returns Diebold-Mariano p-values and the Model Confidence Set.
+- Select the model with the lowest QLIKE.
+- detect_anomalies_tool runs a VaR backtest of the selected model
+  (one-day-ahead forecasts over the last 250 days). Call it with level=99.
+- tsfeatures_analysis, model_comparison, risk_analysis and anomaly_analysis
+  are replaced by factual text computed from the numbers: do not interpret,
+  a short placeholder is enough there.
+- reason_for_selection: one or two short sentences that cite the QLIKE values
+  of the selected model and of EWMA, and whether the Diebold-Mariano test
+  finds the gap significant (p-value < 0.05). No other interpretation.
+- model_details and forecast_analysis: one short factual sentence each. No
+  speculation about causes or market regimes.
 """
 
 TSFEATURES: dict[str, Callable] = {
@@ -153,6 +179,14 @@ class ForecastAgentOutput(BaseModel):
             "If the user did not provide a query, this field will be None."
         )
     )
+    risk_analysis: str | None = Field(
+        default=None,
+        description=(
+            "Only for the variance target: interpretation of the fitted "
+            "parameters (persistence, half-life of a shock), of sigma and of "
+            "the 99% VaR and ES. None for the mean target."
+        ),
+    )
 
     def prettify(
         self,
@@ -161,16 +195,19 @@ class ForecastAgentOutput(BaseModel):
         eval_df: pd.DataFrame | None = None,
         fcst_df: pd.DataFrame | None = None,
         anomalies_df: pd.DataFrame | None = None,
+        target: str = "mean",
     ) -> None:
         """Pretty print the forecast results using rich formatting."""
         console = console or Console()
+        baseline = "EWMA" if target == "variance" else "Seasonal Naive"
+        metric = "QLIKE" if target == "variance" else "MASE"
 
         # Create header with title and overview
         header = Panel(
             f"[bold cyan]{self.selected_model}[/bold cyan] forecast analysis\n"
             f"[{'green' if self.is_better_than_seasonal_naive else 'red'}]"
             f"{'Better' if self.is_better_than_seasonal_naive else 'Not better'} "
-            "than Seasonal Naive[/"
+            f"than {baseline}[/"
             f"{'green' if self.is_better_than_seasonal_naive else 'red'}]",
             title="[bold blue]TimeCopilot Forecast[/bold blue]",
             style="blue",
@@ -214,7 +251,7 @@ class ForecastAgentOutput(BaseModel):
             title="Model Performance", show_header=True, title_style="bold yellow"
         )
         model_scores.add_column("Model", style="yellow")
-        model_scores.add_column("MASE", style="cyan", justify="right")
+        model_scores.add_column(metric, style="cyan", justify="right")
 
         # Use eval_df if available (attached after forecast run)
         if eval_df is not None:
@@ -312,6 +349,14 @@ class ForecastAgentOutput(BaseModel):
 
         console.print("\n[bold]4. Anomaly Detection[/bold]")
         console.print(anomaly_analysis)
+        if self.risk_analysis:
+            console.print("\n[bold]Risk[/bold]")
+            console.print(
+                Panel(
+                    self.risk_analysis,
+                    title="[bold red]Volatility and VaR[/bold red]",
+                )
+            )
 
         if user_response:
             console.print("\n[bold]5. Additional Information[/bold]")
@@ -995,6 +1040,35 @@ class TimeCopilot:
             return _transform_features_to_text(features_df)
 
         @self.forecasting_agent.tool
+        async def variance_diagnostics_tool(
+            ctx: RunContext[ExperimentDataset],
+        ) -> str:
+            """Test the returns for ARCH effects, autocorrelation, stationarity
+            and fat tails. Only for the variance target.
+
+            Returns:
+                p-values of the ARCH-LM, Ljung-Box (y and y**2), ADF, KPSS and
+                Jarque-Bera tests, one line per series.
+            """
+            if ctx.deps.target != "variance":
+                raise ModelRetry(
+                    "variance_diagnostics_tool is only for the variance target."
+                )
+            lines, rows = [], {}
+            for uid, series in ctx.deps.df.groupby("unique_id"):
+                pvalues = variance_diagnostics(series["y"])
+                rows[uid] = pvalues
+                tests = ", ".join(f"{k} p={v:.3g}" for k, v in pvalues.items())
+                lines.append(f"{uid}: {tests}")
+            self.features_df = pd.DataFrame.from_dict(rows, orient="index")
+            self.features_df = self.features_df.rename_axis("unique_id")
+            return (
+                "Null hypotheses: arch_lm no ARCH effect; ljungbox_y and "
+                "ljungbox_y2 no autocorrelation of y and y**2; adf unit root; "
+                "kpss stationarity; jarque_bera normality.\n" + "\n".join(lines)
+            )
+
+        @self.forecasting_agent.tool
         async def cross_validation_tool(
             ctx: RunContext[ExperimentDataset],
             models: list[str],
@@ -1018,11 +1092,17 @@ class TimeCopilot:
                     )
                 callable_models.append(available[str_model])
             forecaster = TimeCopilotForecaster(models=callable_models)
-            fcst_cv = forecaster.cross_validation(
-                df=ctx.deps.df,
-                h=ctx.deps.h,
-                freq=ctx.deps.freq,
-            )
+            shortest = int(ctx.deps.df.groupby("unique_id").size().min())
+            n_test = min(250, shortest - 250)
+            one_step = ctx.deps.target == "variance" and n_test >= 50
+            if one_step:
+                fcst_cv = one_step_cv(ctx.deps.df, callable_models, n_test)
+            else:
+                fcst_cv = forecaster.cross_validation(
+                    df=ctx.deps.df,
+                    h=ctx.deps.h,
+                    freq=ctx.deps.freq,
+                )
             eval_df = ctx.deps.evaluate_forecast_df(
                 forecast_df=fcst_cv,
                 models=[model.alias for model in callable_models],
@@ -1033,7 +1113,16 @@ class TimeCopilot:
             ).mean(numeric_only=True)
             self.eval_df = eval_df
             self.eval_forecasters = models
-            return _transform_eval_to_text(eval_df, models)
+            text = _transform_eval_to_text(eval_df, models)
+            self.cv_df = fcst_cv if one_step else None
+            if one_step:
+                text = (
+                    f"QLIKE of {n_test} one-day-ahead forecasts: {text}\n"
+                    + dm_summary(fcst_cv, eval_df, models)
+                    + "\n"
+                    + mcs_summary(fcst_cv, models)
+                )
+            return text
 
         @self.forecasting_agent.tool
         async def forecast_tool(
@@ -1061,6 +1150,12 @@ class TimeCopilot:
                 h=ctx.deps.h,
                 freq=ctx.deps.freq,
             )
+            if ctx.deps.target == "variance":
+                params = callable_model.fitted_params_
+                fcst_df = add_risk_columns(fcst_df, model, params, alpha=0.01)
+                self.fitted_params = params
+                self.fcst_df = fcst_df
+                return _transform_fcst_to_text(fcst_df) + "\n" + describe_params(params)
             self.fcst_df = fcst_df
             return _transform_fcst_to_text(fcst_df)
 
@@ -1078,9 +1173,20 @@ class TimeCopilot:
                 level: Confidence level for anomaly detection (default: 95)
             """
             if ctx.deps.target == "variance":
-                raise ModelRetry(
-                    "Anomaly detection is not available for the variance target yet."
+                if model not in self.variance_forecasters:
+                    raise ModelRetry(
+                        f"Model {model} is not available. Available models are: "
+                        f"{', '.join(self.variance_forecasters)}"
+                    )
+                shortest = int(ctx.deps.df.groupby("unique_id").size().min())
+                n_test = min(250, shortest - 250)
+                if n_test < 50:
+                    return "Series too short for a VaR backtest (need 300 days)."
+                alpha = 1 - level / 100
+                self.anomalies_df = var_backtest(
+                    ctx.deps.df, self.variance_forecasters[model], n_test, alpha
                 )
+                return backtest_summary(self.anomalies_df, model, alpha)
             callable_model = self.forecasters[model]
             anomalies_df = callable_model.detect_anomalies(
                 df=ctx.deps.df,
@@ -1259,7 +1365,7 @@ class TimeCopilot:
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and anomaly analysis.
 
@@ -1282,9 +1388,10 @@ class TimeCopilot:
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
-            target: Forecast target: `"mean"` (default) forecasts the level of
-                the series; `"variance"` forecasts the conditional variance of
-                returns (`y` must already hold returns).
+            target: Forecast target: `"mean"` forecasts the level of the
+                series; `"variance"` forecasts the conditional variance of
+                returns (`y` must already hold returns). None (default): read
+                from the query, else `"mean"`.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1297,7 +1404,7 @@ class TimeCopilot:
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
-        if target not in ("mean", "variance"):
+        if target not in (None, "mean", "variance"):
             raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
         self.dataset = experiment_dataset_parser.parse(
             df,
@@ -1307,11 +1414,16 @@ class TimeCopilot:
             query,
             target,
         )
+        target = self.dataset.target
         query = query if query else "complete system prompt"
         if target == "variance":
             query += VARIANCE_INSTRUCTIONS.format(
                 models=", ".join(self.variance_forecasters)
             )
+            warning = price_warning(self.dataset.df)
+            if warning:
+                warnings.warn(warning, stacklevel=2)
+                query += "\n" + warning
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,
@@ -1320,6 +1432,11 @@ class TimeCopilot:
         result.eval_df = getattr(self, "eval_df", None)
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
+        result.fitted_params = getattr(self, "fitted_params", None)
+        result.cv_df = getattr(self, "cv_df", None)
+        if self.dataset.target == "variance":
+            for field, text in factual_text(result).items():
+                setattr(result.output, field, text)
         return result
 
     def forecast(
@@ -1329,7 +1446,7 @@ class TimeCopilot:
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and analysis.
 
@@ -1356,7 +1473,7 @@ class TimeCopilot:
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
-            target: Forecast target: `"mean"` (default) or `"variance"` (see
+            target: Forecast target: `"mean"`, `"variance"` or None (see
                 `analyze`).
 
         Returns:
@@ -1427,7 +1544,7 @@ class TimeCopilot:
         self._maybe_raise_if_not_queryable()
 
         if self._maybe_rerun(query):
-            self.analyze(df=self.dataset.df, query=query)
+            self.analyze(df=self.dataset.df, query=query, target=self.dataset.target)
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)
@@ -1491,7 +1608,7 @@ class AsyncTimeCopilot(TimeCopilot):
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
@@ -1530,7 +1647,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 - "detect anomalies with 95% confidence"
                 - "plot the time series data"
                 - "forecast and detect anomalies"
-            target: Forecast target: `"mean"` (default) or `"variance"` (see
+            target: Forecast target: `"mean"`, `"variance"` or None (see
                 `TimeCopilot.analyze`).
 
         Returns:
@@ -1545,7 +1662,7 @@ class AsyncTimeCopilot(TimeCopilot):
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
-        if target not in ("mean", "variance"):
+        if target not in (None, "mean", "variance"):
             raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
         self.dataset = await experiment_dataset_parser.parse_async(
             df,
@@ -1555,10 +1672,15 @@ class AsyncTimeCopilot(TimeCopilot):
             query,
             target,
         )
+        target = self.dataset.target
         if target == "variance":
             query = (query or "complete system prompt") + VARIANCE_INSTRUCTIONS.format(
                 models=", ".join(self.variance_forecasters)
             )
+            warning = price_warning(self.dataset.df)
+            if warning:
+                warnings.warn(warning, stacklevel=2)
+                query += "\n" + warning
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,
@@ -1568,6 +1690,11 @@ class AsyncTimeCopilot(TimeCopilot):
         result.eval_df = getattr(self, "eval_df", None)
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
+        result.fitted_params = getattr(self, "fitted_params", None)
+        result.cv_df = getattr(self, "cv_df", None)
+        if self.dataset.target == "variance":
+            for field, text in factual_text(result).items():
+                setattr(result.output, field, text)
         return result
 
     async def forecast(
@@ -1577,7 +1704,7 @@ class AsyncTimeCopilot(TimeCopilot):
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously generate forecast and analysis for the provided
@@ -1610,7 +1737,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
-            target: Forecast target: `"mean"` (default) or `"variance"` (see
+            target: Forecast target: `"mean"`, `"variance"` or None (see
                 `analyze`).
 
         Returns:
@@ -1683,7 +1810,9 @@ class AsyncTimeCopilot(TimeCopilot):
         # fmt: on
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
-            await self.analyze(df=self.dataset.df, query=query)
+            await self.analyze(
+                df=self.dataset.df, query=query, target=self.dataset.target
+            )
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)
@@ -1754,7 +1883,9 @@ class AsyncTimeCopilot(TimeCopilot):
         # fmt: on
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
-            await self.analyze(df=self.dataset.df, query=query)
+            await self.analyze(
+                df=self.dataset.df, query=query, target=self.dataset.target
+            )
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)

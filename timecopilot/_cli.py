@@ -63,6 +63,7 @@ class TimeCopilot:
         h: int | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str | None = None,
         retries: int = 3,
     ):
         with (
@@ -78,10 +79,12 @@ class TimeCopilot:
                 h=h,
                 seasonality=seasonality,
                 query=query,
+                target=target,
             )
 
         result.output.prettify(
             self.console,
+            target=forecasting_agent.dataset.target,
             features_df=result.features_df,
             eval_df=result.eval_df,
             fcst_df=result.fcst_df,
@@ -384,6 +387,9 @@ def forecast_command(
     h: int = typer.Option(None, "--horizon", "-h", help="Forecast horizon"),
     seasonality: int = typer.Option(None, "--seasonality", "-s", help="Seasonality"),
     query: str = typer.Option(None, "--query", "-q", help="Additional query"),
+    target: str = typer.Option(
+        None, "--target", "-t", help='Forecast target: "mean" or "variance"'
+    ),
     retries: int = typer.Option(3, "--retries", "-r", help="Number of retries"),
 ):
     """Generate forecast (legacy one-shot mode)."""
@@ -395,6 +401,7 @@ def forecast_command(
         h=h,
         seasonality=seasonality,
         query=query,
+        target=target,
         retries=retries,
     )
 

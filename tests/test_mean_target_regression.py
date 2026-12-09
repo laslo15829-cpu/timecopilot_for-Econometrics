@@ -183,6 +183,7 @@ def test_agent_tools_are_frozen():
     # pydantic-ai keeps the tools registered with @agent.tool here.
     assert list(tc.forecasting_agent._function_toolset.tools) == [
         "tsfeatures_tool",
+        "variance_diagnostics_tool",
         "cross_validation_tool",
         "forecast_tool",
         "detect_anomalies_tool",
@@ -201,6 +202,7 @@ def test_output_schema_is_frozen():
         "forecast_analysis",
         "anomaly_analysis",
         "user_query_response",
+        "risk_analysis",
     ]
 
 

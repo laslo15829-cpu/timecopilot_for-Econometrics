@@ -848,13 +848,19 @@ class GARCH(VolatilityForecaster):
         ).fit(disp="off", show_warning=False)
         if res.convergence_flag != 0:
             raise RuntimeError("GARCH estimation did not converge")
+        method = self.method
+        if self.vol == "EGARCH" and h > 1 and method == "analytic":
+            method = "simulation"  # arch: no analytic EGARCH forecast for h > 1
         fcst = res.forecast(
             horizon=h,
-            method=self.method,
+            method=method,
             simulations=self.simulations,
             random_state=np.random.RandomState(0),
             reindex=False,
         )
+        self._last_params = dict(res.params)
+        if self.vol == "EGARCH":
+            self._last_params["egarch"] = 1.0
         return fcst.variance.to_numpy()[-1]
 
 
@@ -880,6 +886,7 @@ class EWMA(VolatilityForecaster):
         sigma2 = np.var(y[:30], ddof=1)
         for r in y:
             sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
+        self._last_params = {"alpha[1]": 1 - self.lam, "beta[1]": self.lam}
         return np.full(h, sigma2)
 
 
@@ -949,6 +956,9 @@ class AutoGARCH(VolatilityForecaster):
         if best_res is None:
             raise RuntimeError("no GARCH candidate converged")
         self.selected_ = best_spec
+        self._last_params = dict(best_res.params)
+        if best_spec[0] == "EGARCH":
+            self._last_params["egarch"] = 1.0
         fcst = best_res.forecast(
             horizon=h,
             method="simulation" if best_spec[0] == "EGARCH" else "analytic",

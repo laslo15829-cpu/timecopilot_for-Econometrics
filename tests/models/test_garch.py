@@ -83,3 +83,15 @@ def test_autogarch_selects_a_model():
     assert AutoGARCH.supported_targets == frozenset({"variance"})
     assert model.selected_[0] in ("GARCH", "GJR")
     assert np.isfinite(out["AutoGARCH"]).all() and (out["AutoGARCH"] > 0).all()
+
+
+def test_business_days_skip_weekends():
+    df = pd.DataFrame(
+        {
+            "unique_id": "s",
+            "ds": pd.bdate_range("2024-01-01", periods=500),
+            "y": np.random.default_rng(0).standard_t(5, 500),
+        }
+    )
+    fcst = GARCH().forecast(df, h=5, freq="B")
+    assert (fcst["ds"].dt.dayofweek < 5).all()

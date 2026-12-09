@@ -1067,7 +1067,20 @@ class TimeCopilot:
                     _transform_anomalies_to_text(self.anomalies_df),
                 ]
             )
+            if ctx.deps.target == "variance":
+                output += (
+                    "\nTarget: VARIANCE. eval_df holds QLIKE (lower is better), "
+                    "not MASE; the baseline is EWMA. Quote only numbers present "
+                    "in these tables."
+                )
             return output
+
+        @self.query_agent.output_validator
+        async def check_numbers(ctx: RunContext[ExperimentDataset], answer: str) -> str:
+            # No retry here (pydantic-ai does not count the retries of a text
+            # answer): the sentences with an unsupported number are removed.
+            bad = _unsupported_numbers(answer, _sources(ctx))
+            return _drop_sentences(answer, bad) if bad else answer
 
         @self.forecasting_agent.system_prompt
         async def add_time_series(
@@ -1319,7 +1332,8 @@ class TimeCopilot:
             output.is_better_than_seasonal_naive = bool(
                 scores[model] < scores[baseline]
             )
-            last_try = ctx.retry >= ctx.max_retries  # then accept, honestly flagged
+            # pydantic-ai may report max_retries=0 here: allow one retry at least
+            last_try = ctx.retry >= max(ctx.max_retries, 1)  # then accept, flagged
             if model != scores.idxmin() and not last_try:
                 raise ModelRetry(
                     f"Select the lowest {metric}: {scores.idxmin()} "

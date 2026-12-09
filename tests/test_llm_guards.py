@@ -77,3 +77,53 @@ def test_invented_number_is_dropped_on_the_last_try():
     bad = {**mean.FINAL_OUTPUT, "forecast_analysis": "Flat. EWMA QLIKE is 0.8250."}
     _, _, _, result = mean._run(outputs=[bad])
     assert result.output.forecast_analysis == "Flat."
+
+
+# --- Levels 6 and 7: follow-up questions ------------------------------------
+
+
+def _variance_run():
+    import test_variance_target as variance
+    from pydantic_ai.models.function import FunctionModel
+
+    llm, _ = variance._scripted_llm()
+    tc = TimeCopilot(llm=FunctionModel(llm))
+    tc.analyze(df=variance._returns(), h=5, freq="D", target="variance")
+    return tc
+
+
+def _ask(tc, answers):
+    """Ask the query agent, with an LLM that gives `answers` in turn."""
+    from pydantic_ai.messages import ModelResponse, SystemPromptPart, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    seen = {"calls": 0}
+
+    def llm(messages, info):
+        seen["prompt"] = "\n".join(
+            str(p.content)
+            for m in messages
+            for p in m.parts
+            if isinstance(p, SystemPromptPart)
+        )
+        text = answers[min(seen["calls"], len(answers) - 1)]
+        seen["calls"] += 1
+        return ModelResponse(parts=[TextPart(text)])
+
+    result = tc.query_agent.run_sync(
+        "Which model is best?", deps=tc.dataset, model=FunctionModel(llm)
+    )
+    return result.output, seen
+
+
+def test_query_prompt_names_qlike_in_variance():
+    tc = _variance_run()
+    _, seen = _ask(tc, ["GARCH has the lowest QLIKE."])
+    assert "eval_df holds QLIKE (lower is better), not MASE" in seen["prompt"]
+
+
+def test_query_answer_with_an_invented_number_is_fixed():
+    tc = _variance_run()
+    answer, seen = _ask(tc, ["GARCH is best. EWMA has a QLIKE of 0.8250."])
+    assert seen["calls"] == 1  # the sentence is dropped, no retry
+    assert answer == "GARCH is best."

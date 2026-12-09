@@ -848,9 +848,12 @@ class GARCH(VolatilityForecaster):
         ).fit(disp="off", show_warning=False)
         if res.convergence_flag != 0:
             raise RuntimeError("GARCH estimation did not converge")
+        method = self.method
+        if self.vol == "EGARCH" and h > 1 and method == "analytic":
+            method = "simulation"  # arch: no analytic EGARCH forecast for h > 1
         fcst = res.forecast(
             horizon=h,
-            method=self.method,
+            method=method,
             simulations=self.simulations,
             random_state=np.random.RandomState(0),
             reindex=False,

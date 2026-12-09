@@ -127,3 +127,45 @@ def test_query_answer_with_an_invented_number_is_fixed():
     answer, seen = _ask(tc, ["GARCH is best. EWMA has a QLIKE of 0.8250."])
     assert seen["calls"] == 1  # the sentence is dropped, no retry
     assert answer == "GARCH is best."
+
+
+# --- Sources of the number guard ---------------------------------------------
+
+
+def test_sources_leave_out_the_series_and_the_retry_messages():
+    from types import SimpleNamespace
+
+    from pydantic_ai.messages import (
+        ModelRequest,
+        SystemPromptPart,
+        ToolReturnPart,
+        UserPromptPart,
+    )
+
+    from timecopilot.agent import _sources, _transform_time_series_to_text
+
+    df = _series()
+    value = f"{df['y'].iloc[3]:.4f}"
+    messages = [
+        ModelRequest(
+            parts=[
+                SystemPromptPart(content=_transform_time_series_to_text(df)),
+                SystemPromptPart(content="Use MASE."),
+                UserPromptPart(content="Horizon 12."),
+                ToolReturnPart(tool_name="cross_validation_tool", content="0.7639"),
+                # recent pydantic-ai: the validator's retry message
+                ToolReturnPart(tool_name="final_result", content="invented: 0.9999"),
+            ]
+        )
+    ]
+    sources = _sources(SimpleNamespace(messages=messages, deps=SimpleNamespace(df=df)))
+    assert "0.7639" in sources and "Horizon 12." in sources
+    assert "Use MASE." in sources
+    assert "0.9999" not in sources and value not in sources
+
+
+def test_query_answer_with_a_number_of_the_raw_series_is_fixed():
+    tc = _variance_run()
+    value = f"{tc.dataset.df['y'].iloc[10]:.6f}"
+    answer, _ = _ask(tc, [f"GARCH is best. Its persistence is {value}."])
+    assert answer == "GARCH is best."

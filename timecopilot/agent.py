@@ -420,13 +420,26 @@ def _drop_sentences(text: str, bad: list[str]) -> str:
     return " ".join(keep)
 
 
+def _is_source(part, series_text: str) -> bool:
+    """Whether a message part may back a number written by the LLM."""
+    if isinstance(part, ToolReturnPart):
+        # recent pydantic-ai returns the validator's retry message as the
+        # result of the output tool: it quotes the invented numbers
+        return not part.tool_name.startswith("final_result")
+    if isinstance(part, SystemPromptPart):
+        # the raw series: almost any number would match one of its values
+        return part.content != series_text
+    return isinstance(part, UserPromptPart)
+
+
 def _sources(ctx) -> str:
-    """Everything the LLM was given: prompts and tool results."""
+    """What the LLM was given, without the raw series nor the retry messages."""
+    series_text = _transform_time_series_to_text(ctx.deps.df)
     return "\n".join(
         str(part.content)
         for message in ctx.messages
         for part in message.parts
-        if isinstance(part, ToolReturnPart | UserPromptPart | SystemPromptPart)
+        if _is_source(part, series_text)
     )
 
 
@@ -1055,12 +1068,18 @@ class TimeCopilot:
                 return f"Error generating plot: {str(e)}"
 
         @self.query_agent.system_prompt
+        async def add_query_series(
+            ctx: RunContext[ExperimentDataset],
+        ) -> str:
+            # separate part, so that the number guard can leave it out
+            return _transform_time_series_to_text(ctx.deps.df)
+
+        @self.query_agent.system_prompt
         async def add_experiment_info(
             ctx: RunContext[ExperimentDataset],
         ) -> str:
             output = "\n".join(
                 [
-                    _transform_time_series_to_text(ctx.deps.df),
                     _transform_features_to_text(self.features_df),
                     _transform_eval_to_text(self.eval_df, self.eval_forecasters),
                     _transform_fcst_to_text(self.fcst_df),

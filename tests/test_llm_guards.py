@@ -49,3 +49,31 @@ def test_seasonal_naive_is_always_compared():
         mean.SCRIPT[1] = ("cross_validation_tool", {"models": mean.CV_MODELS})
     assert "SeasonalNaive" in result.eval_df.columns
     assert "SeasonalNaive" in script.tool_returns["cross_validation_tool"]
+
+
+# --- Level 5: numbers in free text must come from the tools ------------------
+
+
+def test_unsupported_numbers():
+    from timecopilot.agent import _drop_sentences, _unsupported_numbers
+
+    sources = "QLIKE: GARCH=0.763916, EWMA=0.803544; last 250 days; 2026-12-10"
+    text = "GARCH 0.7639 beats EWMA 0.8035 over 250 days, from 2026-12-10."
+    assert _unsupported_numbers(text, sources) == []
+    assert _unsupported_numbers("EWMA baseline 0.8250.", sources) == ["0.8250"]
+    cleaned = _drop_sentences("Kept 250. Invented 0.8250. Kept too.", ["0.8250"])
+    assert cleaned == "Kept 250. Kept too."
+
+
+def test_invented_number_triggers_a_retry():
+    bad = {**mean.FINAL_OUTPUT, "forecast_analysis": "The EWMA QLIKE is 0.8250."}
+    _, script, _, result = mean._run(outputs=[bad, mean.FINAL_OUTPUT], retries=3)
+    assert script.final_calls == 2
+    assert any("0.8250" in p for p in script.retry_prompts)
+    assert result.output.forecast_analysis == mean.FINAL_OUTPUT["forecast_analysis"]
+
+
+def test_invented_number_is_dropped_on_the_last_try():
+    bad = {**mean.FINAL_OUTPUT, "forecast_analysis": "Flat. EWMA QLIKE is 0.8250."}
+    _, _, _, result = mean._run(outputs=[bad])
+    assert result.output.forecast_analysis == "Flat."

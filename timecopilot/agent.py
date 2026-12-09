@@ -1,3 +1,4 @@
+import re
 import warnings
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.agent import AgentRunResult
+from pydantic_ai.messages import SystemPromptPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model
 from rich.console import Console
 from rich.panel import Panel
@@ -395,6 +397,37 @@ def _transform_features_to_text(features_df: pd.DataFrame) -> str:
         f"{features_df.to_json(orient='index')}"
     )
     return output
+
+
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _unsupported_numbers(text: str, sources: str) -> list[str]:
+    """Numbers of text found in no source, compared at the precision written."""
+    known = [float(x) for x in _NUMBER.findall(sources)]
+    bad = []
+    for token in _NUMBER.findall(text):
+        value = float(token)
+        digits = len(token.split(".")[1]) if "." in token else 0
+        if not any(abs(round(k, digits) - value) < 0.5 * 10**-digits for k in known):
+            bad.append(token)
+    return bad
+
+
+def _drop_sentences(text: str, bad: list[str]) -> str:
+    """Last resort: remove the sentences that hold an unsupported number."""
+    keep = [s for s in re.split(r"(?<=\.)\s+", text) if not any(b in s for b in bad)]
+    return " ".join(keep)
+
+
+def _sources(ctx) -> str:
+    """Everything the LLM was given: prompts and tool results."""
+    return "\n".join(
+        str(part.content)
+        for message in ctx.messages
+        for part in message.parts
+        if isinstance(part, ToolReturnPart | UserPromptPart | SystemPromptPart)
+    )
 
 
 def _mean_factual_text(result) -> dict[str, str]:
@@ -1297,6 +1330,19 @@ class TimeCopilot:
                     f"{model} ({scores[model]:.4f}) does not beat the {baseline} "
                     f"baseline ({scores[baseline]:.4f}). Try other models."
                 )
+            sources = _sources(ctx)
+            for field in ("model_details", "forecast_analysis", "user_query_response"):
+                text = getattr(output, field) or ""
+                bad = _unsupported_numbers(text, sources)
+                if not bad:
+                    continue
+                if not last_try:
+                    raise ModelRetry(
+                        f"{field} contains numbers found in no tool result: "
+                        f"{', '.join(bad)}. Use only numbers returned by the "
+                        "tools, or none."
+                    )
+                setattr(output, field, _drop_sentences(text, bad))
             return output
 
     # Tables filled by the tools during a run (see analyze).

@@ -972,10 +972,17 @@ class AutoGARCH(VolatilityForecaster):
 
     def __init__(
         self,
-        vols: tuple[str, ...] = ("GARCH", "GJR", "EGARCH"),
+        vols: tuple[str, ...] = (
+            "GARCH",
+            "GJR",
+            "TARCH",
+            "EGARCH",
+            "APARCH",
+            "FIGARCH",
+        ),
         max_p: int = 2,
         max_q: int = 2,
-        dists: tuple[str, ...] = ("normal", "t", "skewt"),
+        dists: tuple[str, ...] = ("normal", "t", "skewt", "ged"),
         mean: str = "Zero",
         ic: str = "bic",
         simulations: int = 1000,

@@ -1329,6 +1329,7 @@ class TimeCopilot:
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str = "mean",
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and analysis.
 
@@ -1355,6 +1356,8 @@ class TimeCopilot:
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
+            target: Forecast target: `"mean"` (default) or `"variance"` (see
+                `analyze`).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1365,7 +1368,14 @@ class TimeCopilot:
                 report.
         """
         # Delegate to the new analyze method
-        return self.analyze(df=df, h=h, freq=freq, seasonality=seasonality, query=query)
+        return self.analyze(
+            df=df,
+            h=h,
+            freq=freq,
+            seasonality=seasonality,
+            query=query,
+            target=target,
+        )
 
     def _maybe_raise_if_not_queryable(self):
         if not self.is_queryable():
@@ -1481,6 +1491,7 @@ class AsyncTimeCopilot(TimeCopilot):
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str = "mean",
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
@@ -1519,6 +1530,8 @@ class AsyncTimeCopilot(TimeCopilot):
                 - "detect anomalies with 95% confidence"
                 - "plot the time series data"
                 - "forecast and detect anomalies"
+            target: Forecast target: `"mean"` (default) or `"variance"` (see
+                `TimeCopilot.analyze`).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1532,13 +1545,20 @@ class AsyncTimeCopilot(TimeCopilot):
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
+        if target not in ("mean", "variance"):
+            raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
         self.dataset = await experiment_dataset_parser.parse_async(
             df,
             freq,
             h,
             seasonality,
             query,
+            target,
         )
+        if target == "variance":
+            query = (query or "complete system prompt") + VARIANCE_INSTRUCTIONS.format(
+                models=", ".join(self.variance_forecasters)
+            )
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,
@@ -1557,6 +1577,7 @@ class AsyncTimeCopilot(TimeCopilot):
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str = "mean",
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously generate forecast and analysis for the provided
@@ -1589,6 +1610,8 @@ class AsyncTimeCopilot(TimeCopilot):
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
+            target: Forecast target: `"mean"` (default) or `"variance"` (see
+                `analyze`).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1605,6 +1628,7 @@ class AsyncTimeCopilot(TimeCopilot):
             freq=freq,
             seasonality=seasonality,
             query=query,
+            target=target,
         )
 
     @asynccontextmanager

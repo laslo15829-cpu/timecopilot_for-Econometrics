@@ -62,3 +62,16 @@ def test_analyze_with_variance_target():
     assert list(result.fcst_df.columns) == ["unique_id", "ds", "GARCH"]
     assert "Forecast target: VARIANCE" in calls["prompt"]
     assert "EWMA:" in calls["returns"]["cross_validation_tool"]
+
+
+def test_async_analyze_and_forecast_with_variance_target():
+    import asyncio
+
+    from timecopilot.agent import AsyncTimeCopilot
+
+    llm, calls = _scripted_llm()
+    tc = AsyncTimeCopilot(llm=FunctionModel(llm))
+    result = asyncio.run(tc.forecast(df=_returns(), h=5, freq="D", target="variance"))
+    assert tc.dataset.target == "variance"
+    assert result.eval_df["metric"].tolist() == ["qlike"]
+    assert "Forecast target: VARIANCE" in calls["prompt"]

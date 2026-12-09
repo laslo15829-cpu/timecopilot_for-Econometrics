@@ -74,6 +74,16 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     EWMA(),
 ]
 
+VARIANCE_INSTRUCTIONS = """
+Forecast target: VARIANCE. The column y holds returns, and every model
+forecasts their conditional variance. This overrides the system prompt:
+- Only these models are available: {models}.
+- The baseline is EWMA (not SeasonalNaive) and the metric is QLIKE (lower is
+  better), not MASE.
+- is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
+- Skip detect_anomalies_tool: it is not available for this target.
+"""
+
 TSFEATURES: dict[str, Callable] = {
     "acf_features": acf_features,
     "arch_stat": arch_stat,
@@ -1249,6 +1259,7 @@ class TimeCopilot:
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str = "mean",
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and anomaly analysis.
 
@@ -1271,6 +1282,9 @@ class TimeCopilot:
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
+            target: Forecast target: `"mean"` (default) forecasts the level of
+                the series; `"variance"` forecasts the conditional variance of
+                returns (`y` must already hold returns).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1283,14 +1297,21 @@ class TimeCopilot:
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
+        if target not in ("mean", "variance"):
+            raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
         self.dataset = experiment_dataset_parser.parse(
             df,
             freq,
             h,
             seasonality,
             query,
+            target,
         )
         query = query if query else "complete system prompt"
+        if target == "variance":
+            query += VARIANCE_INSTRUCTIONS.format(
+                models=", ".join(self.variance_forecasters)
+            )
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,

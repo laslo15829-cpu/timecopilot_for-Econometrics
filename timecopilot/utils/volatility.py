@@ -198,16 +198,8 @@ def qlike_pointwise(y, variance) -> np.ndarray:
 
 def _arch_spec(model) -> dict:
     """arch_model arguments of a GARCH, or of the specification AutoGARCH chose."""
-    if hasattr(model, "selected_"):
-        vol, p, q, dist = model.selected_
-        return {
-            "mean": model.mean,
-            "vol": "EGARCH" if vol == "EGARCH" else "GARCH",
-            "p": p,
-            "o": 1 if vol == "GJR" else 0,
-            "q": q,
-            "dist": dist,
-        }
+    if hasattr(model, "selected_spec_"):
+        return {"mean": model.mean, **model.selected_spec_}
     return {
         "mean": model.mean,
         "lags": model.lags,

@@ -84,3 +84,29 @@ def describe_params(params_by_id: dict) -> str:
             f"half-life={half_life(pers):.1f} periods"
         )
     return "Fitted parameters:\n" + "\n".join(lines)
+
+
+def volatility_report(result) -> str:
+    """Markdown report of a variance analysis, always in the same order."""
+    out = result.output
+    lines = [f"# Volatility report: {out.selected_model}", ""]
+    lines += ["## Data and diagnostics", out.tsfeatures_analysis, ""]
+    lines += ["## Model comparison (QLIKE, lower is better)"]
+    if result.eval_df is not None:
+        lines += ["```", result.eval_df.to_string(index=False), "```"]
+    lines += [out.model_comparison, ""]
+    lines += ["## Selected model", out.reason_for_selection, out.model_details]
+    if getattr(result, "fitted_params", None):
+        lines += ["", describe_params(result.fitted_params)]
+    lines += ["", "## Forecast and risk"]
+    if result.fcst_df is not None:
+        lines += ["```", result.fcst_df.to_string(index=False), "```"]
+    lines += [out.risk_analysis or "", out.forecast_analysis, ""]
+    lines += ["## VaR backtest", out.anomaly_analysis, ""]
+    lines += [
+        "## Limits",
+        "Returns are assumed to have zero mean. The VaR is parametric, from the "
+        "fitted innovation law; in the backtest, the law is the one fitted on "
+        "the last window.",
+    ]
+    return "\n".join(lines)

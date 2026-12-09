@@ -461,9 +461,16 @@ class TimeCopilot:
             adapted = SKTimeAdapter(f, alias=alias)
             combined_forecasters.append(adapted)
         forecasters = combined_forecasters
-        self.forecasters = {forecaster.alias: forecaster for forecaster in forecasters}
+        self.forecasters = {
+            f.alias: f for f in forecasters if "mean" in f.supported_targets
+        }
         if "SeasonalNaive" not in self.forecasters:
             self.forecasters["SeasonalNaive"] = SeasonalNaive()
+        self.variance_forecasters = {
+            f.alias: f for f in forecasters if "variance" in f.supported_targets
+        }
+        if "EWMA" not in self.variance_forecasters:
+            self.variance_forecasters["EWMA"] = EWMA()
         self.system_prompt = f"""
         You're a forecasting expert. You will be given a time series 
         as a list of numbers and your task is to determine the best model for it. 

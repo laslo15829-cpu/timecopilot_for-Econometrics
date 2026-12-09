@@ -3,7 +3,14 @@ import pandas as pd
 from arch.univariate import GARCH as GARCHVol
 from arch.univariate import StudentsT, ZeroMean
 
-from timecopilot.utils.volatility import looks_like_prices, price_warning
+from timecopilot.models.stats import EWMA, GARCH
+from timecopilot.utils.volatility import (
+    add_risk_columns,
+    half_life,
+    looks_like_prices,
+    persistence,
+    price_warning,
+)
 
 
 def _returns(n=1500, seed=0):
@@ -28,3 +35,33 @@ def test_price_warning_names_the_series():
     )
     warning = price_warning(df)
     assert "S_PX" in warning and "S_RET" not in warning
+
+
+def test_var_and_es_from_arch_laws():
+    f = pd.DataFrame({"unique_id": ["a", "b"], "ds": ["2024-01-01"] * 2, "M": 1.0})
+    out = add_risk_columns(f, "M", {"b": {"nu": 5.07}}, alpha=0.01)
+    assert abs(out["M-VaR-99"].iloc[0] - 2.326) < 1e-3  # normal
+    assert abs(out["M-ES-99"].iloc[0] - 2.665) < 1e-3
+    assert out["M-ES-99"].iloc[1] > out["M-ES-99"].iloc[0]  # Student: fatter tail
+
+
+def test_fitted_params_are_kept():
+    df = pd.DataFrame(
+        {
+            "unique_id": "s",
+            "ds": pd.bdate_range("2024-01-01", periods=1500),
+            "y": _returns(),
+        }
+    )
+    g = GARCH()
+    g.forecast(df, h=5, freq="B")
+    p = g.fitted_params_["s"]
+    assert {"omega", "alpha[1]", "beta[1]", "nu"} <= set(p)
+    assert 0.9 < persistence(p) < 1 and half_life(persistence(p)) > 5
+    e = EWMA()
+    e.forecast(df, h=5, freq="B")
+    assert persistence(e.fitted_params_["s"]) == 1
+    eg = GARCH(vol="EGARCH")
+    eg.forecast(df, h=5, freq="B")
+    p = eg.fitted_params_["s"]
+    assert p["egarch"] == 1.0 and persistence(p) == p["beta[1]"]

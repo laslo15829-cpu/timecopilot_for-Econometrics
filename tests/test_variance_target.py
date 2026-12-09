@@ -67,6 +67,7 @@ def test_analyze_with_variance_target():
         "GARCH-VaR-99",
         "GARCH-ES-99",
     ]
+    assert result.fitted_params
     assert "Forecast target: VARIANCE" in calls["prompt"]
     assert "EWMA:" in calls["returns"]["cross_validation_tool"]
 

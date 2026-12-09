@@ -1,3 +1,4 @@
+import re
 import warnings
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.agent import AgentRunResult
+from pydantic_ai.messages import SystemPromptPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model
 from rich.console import Console
 from rich.panel import Panel
@@ -38,9 +40,14 @@ from .models.adapters.sktime import SKTimeAdapter
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
+    APARCH,
+    EGARCH,
     EWMA,
+    FIGARCH,
     GARCH,
+    GJRGARCH,
     IMAPA,
+    TARCH,
     AutoARIMA,
     AutoCES,
     AutoETS,
@@ -83,6 +90,11 @@ DEFAULT_MODELS: list[Forecaster] = [
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     GARCH(),
+    GJRGARCH(),
+    TARCH(),
+    EGARCH(),
+    APARCH(),
+    FIGARCH(),
     AutoGARCH(),
     EWMA(),
 ]
@@ -103,9 +115,8 @@ forecasts their conditional variance. This overrides the system prompt:
 - tsfeatures_analysis, model_comparison, risk_analysis and anomaly_analysis
   are replaced by factual text computed from the numbers: do not interpret,
   a short placeholder is enough there.
-- reason_for_selection: one or two short sentences that cite the QLIKE values
-  of the selected model and of EWMA, and whether the Diebold-Mariano test
-  finds the gap significant (p-value < 0.05). No other interpretation.
+- reason_for_selection is also replaced by factual text: a placeholder is
+  enough there.
 - model_details and forecast_analysis: one short factual sentence each. No
   speculation about causes or market regimes.
 """
@@ -386,6 +397,80 @@ def _transform_features_to_text(features_df: pd.DataFrame) -> str:
         f"{features_df.to_json(orient='index')}"
     )
     return output
+
+
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _unsupported_numbers(text: str, sources: str) -> list[str]:
+    """Numbers of text found in no source, compared at the precision written."""
+    known = [float(x) for x in _NUMBER.findall(sources)]
+    bad = []
+    for token in _NUMBER.findall(text):
+        value = float(token)
+        digits = len(token.split(".")[1]) if "." in token else 0
+        if not any(abs(round(k, digits) - value) < 0.5 * 10**-digits for k in known):
+            bad.append(token)
+    return bad
+
+
+def _drop_sentences(text: str, bad: list[str]) -> str:
+    """Last resort: remove the sentences that hold an unsupported number."""
+    keep = [s for s in re.split(r"(?<=\.)\s+", text) if not any(b in s for b in bad)]
+    return " ".join(keep)
+
+
+def _is_source(part, series_text: str) -> bool:
+    """Whether a message part may back a number written by the LLM."""
+    if isinstance(part, ToolReturnPart):
+        # recent pydantic-ai returns the validator's retry message as the
+        # result of the output tool: it quotes the invented numbers
+        return not part.tool_name.startswith("final_result")
+    if isinstance(part, SystemPromptPart):
+        # the raw series: almost any number would match one of its values
+        return part.content != series_text
+    return isinstance(part, UserPromptPart)
+
+
+def _sources(ctx) -> str:
+    """What the LLM was given, without the raw series nor the retry messages."""
+    series_text = _transform_time_series_to_text(ctx.deps.df)
+    return "\n".join(
+        str(part.content)
+        for message in ctx.messages
+        for part in message.parts
+        if _is_source(part, series_text)
+    )
+
+
+def _mean_factual_text(result) -> dict[str, str]:
+    """Factual text for the mean target, built only from the numbers."""
+    out = {}
+    if result.features_df is not None and not result.features_df.empty:
+        out["tsfeatures_analysis"] = "\n".join(
+            f"{uid}: " + ", ".join(f"{k}={v:.4g}" for k, v in row.items())
+            for uid, row in result.features_df.iterrows()
+        )
+    if result.eval_df is not None:
+        scores = result.eval_df.drop(columns="metric").iloc[0].sort_values()
+        model = result.output.selected_model
+        values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
+        out["model_comparison"] = (
+            f"MASE (lower is better): {values}. Lowest: {scores.index[0]}."
+        )
+        out["reason_for_selection"] = (
+            f"{model} has a MASE of {scores[model]:.4f}, against "
+            f"{scores['SeasonalNaive']:.4f} for the SeasonalNaive baseline."
+        )
+    if result.anomalies_df is not None:
+        n = len(result.anomalies_df)
+        out["anomaly_analysis"] = "; ".join(
+            f"{c.removesuffix('-anomaly')}: {int(result.anomalies_df[c].sum())} "
+            f"anomalies out of {n} points"
+            for c in result.anomalies_df.columns
+            if c.endswith("-anomaly")
+        )
+    return out
 
 
 def _transform_eval_to_text(eval_df: pd.DataFrame, models: list[str]) -> str:
@@ -983,19 +1068,38 @@ class TimeCopilot:
                 return f"Error generating plot: {str(e)}"
 
         @self.query_agent.system_prompt
+        async def add_query_series(
+            ctx: RunContext[ExperimentDataset],
+        ) -> str:
+            # separate part, so that the number guard can leave it out
+            return _transform_time_series_to_text(ctx.deps.df)
+
+        @self.query_agent.system_prompt
         async def add_experiment_info(
             ctx: RunContext[ExperimentDataset],
         ) -> str:
             output = "\n".join(
                 [
-                    _transform_time_series_to_text(ctx.deps.df),
                     _transform_features_to_text(self.features_df),
                     _transform_eval_to_text(self.eval_df, self.eval_forecasters),
                     _transform_fcst_to_text(self.fcst_df),
                     _transform_anomalies_to_text(self.anomalies_df),
                 ]
             )
+            if ctx.deps.target == "variance":
+                output += (
+                    "\nTarget: VARIANCE. eval_df holds QLIKE (lower is better), "
+                    "not MASE; the baseline is EWMA. Quote only numbers present "
+                    "in these tables."
+                )
             return output
+
+        @self.query_agent.output_validator
+        async def check_numbers(ctx: RunContext[ExperimentDataset], answer: str) -> str:
+            # No retry here (pydantic-ai does not count the retries of a text
+            # answer): the sentences with an unsupported number are removed.
+            bad = _unsupported_numbers(answer, _sources(ctx))
+            return _drop_sentences(answer, bad) if bad else answer
 
         @self.forecasting_agent.system_prompt
         async def add_time_series(
@@ -1084,6 +1188,9 @@ class TimeCopilot:
             """
             callable_models = []
             available = self._models_for(ctx.deps.target)
+            baseline = "EWMA" if ctx.deps.target == "variance" else "SeasonalNaive"
+            if baseline not in models:
+                models = [*models, baseline]  # the baseline is always measured
             for str_model in models:
                 if str_model not in available:
                     raise ModelRetry(
@@ -1224,15 +1331,68 @@ class TimeCopilot:
             ctx: RunContext[ExperimentDataset],
             output: ForecastAgentOutput,
         ) -> ForecastAgentOutput:
-            if not output.is_better_than_seasonal_naive:
-                baseline = "EWMA" if ctx.deps.target == "variance" else "seasonal naive"
+            eval_df = getattr(self, "eval_df", None)
+            if eval_df is None:
+                raise ModelRetry("Call cross_validation_tool before answering.")
+            scores = eval_df.drop(columns="metric").iloc[0]
+            model = output.selected_model
+            if model not in scores.index:
                 raise ModelRetry(
-                    f"The selected model is not better than the {baseline} model. "
-                    "Please try again with a different model."
-                    "The cross-validation results are: "
-                    f"{output.model_comparison}"
+                    f"{model} was not compared. Compared models: "
+                    f"{', '.join(scores.index)}."
                 )
+            fcst_df = getattr(self, "fcst_df", None)
+            if fcst_df is None or model not in fcst_df.columns:
+                raise ModelRetry(f"Call forecast_tool with model={model!r} first.")
+            variance = ctx.deps.target == "variance"
+            baseline = "EWMA" if variance else "SeasonalNaive"
+            metric = "QLIKE" if variance else "MASE"
+            # computed from the scores, never taken from the LLM
+            output.is_better_than_seasonal_naive = bool(
+                scores[model] < scores[baseline]
+            )
+            # pydantic-ai may report max_retries=0 here: allow one retry at least
+            last_try = ctx.retry >= max(ctx.max_retries, 1)  # then accept, flagged
+            if model != scores.idxmin() and not last_try:
+                raise ModelRetry(
+                    f"Select the lowest {metric}: {scores.idxmin()} "
+                    f"({scores.min():.4f}), not {model} ({scores[model]:.4f})."
+                )
+            if not output.is_better_than_seasonal_naive and not last_try:
+                raise ModelRetry(
+                    f"{model} ({scores[model]:.4f}) does not beat the {baseline} "
+                    f"baseline ({scores[baseline]:.4f}). Try other models."
+                )
+            sources = _sources(ctx)
+            for field in ("model_details", "forecast_analysis", "user_query_response"):
+                text = getattr(output, field) or ""
+                bad = _unsupported_numbers(text, sources)
+                if not bad:
+                    continue
+                if not last_try:
+                    raise ModelRetry(
+                        f"{field} contains numbers found in no tool result: "
+                        f"{', '.join(bad)}. Use only numbers returned by the "
+                        "tools, or none."
+                    )
+                setattr(output, field, _drop_sentences(text, bad))
             return output
+
+    # Tables filled by the tools during a run (see analyze).
+    _RUN_STATE = (
+        "fcst_df",
+        "eval_df",
+        "features_df",
+        "anomalies_df",
+        "fitted_params",
+        "cv_df",
+        "eval_forecasters",
+    )
+
+    def _reset_run_state(self) -> None:
+        """Forget the tables of the previous run: a skipped tool gives None."""
+        for name in self._RUN_STATE:
+            setattr(self, name, None)
 
     def _models_for(self, target: str) -> dict[str, Forecaster]:
         if target == "variance":
@@ -1424,6 +1584,7 @@ class TimeCopilot:
             if warning:
                 warnings.warn(warning, stacklevel=2)
                 query += "\n" + warning
+        self._reset_run_state()
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,
@@ -1435,8 +1596,11 @@ class TimeCopilot:
         result.fitted_params = getattr(self, "fitted_params", None)
         result.cv_df = getattr(self, "cv_df", None)
         if self.dataset.target == "variance":
-            for field, text in factual_text(result).items():
-                setattr(result.output, field, text)
+            texts = factual_text(result)
+        else:
+            texts = _mean_factual_text(result)
+        for field, text in texts.items():
+            setattr(result.output, field, text)
         return result
 
     def forecast(
@@ -1681,6 +1845,7 @@ class AsyncTimeCopilot(TimeCopilot):
             if warning:
                 warnings.warn(warning, stacklevel=2)
                 query += "\n" + warning
+        self._reset_run_state()
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,
@@ -1693,8 +1858,11 @@ class AsyncTimeCopilot(TimeCopilot):
         result.fitted_params = getattr(self, "fitted_params", None)
         result.cv_df = getattr(self, "cv_df", None)
         if self.dataset.target == "variance":
-            for field, text in factual_text(result).items():
-                setattr(result.output, field, text)
+            texts = factual_text(result)
+        else:
+            texts = _mean_factual_text(result)
+        for field, text in texts.items():
+            setattr(result.output, field, text)
         return result
 
     async def forecast(

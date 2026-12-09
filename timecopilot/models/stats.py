@@ -784,6 +784,34 @@ class DynamicOptimizedTheta(Forecaster):
         return fcst_df
 
 
+# arch_model settings of each volatility process that AutoGARCH can try.
+VOL_SPECS = {
+    "GARCH": {"vol": "GARCH", "o": 0, "power": 2.0},
+    "GJR": {"vol": "GARCH", "o": 1, "power": 2.0},
+    "TARCH": {"vol": "GARCH", "o": 1, "power": 1.0},
+    "EGARCH": {"vol": "EGARCH", "o": 1, "power": 2.0},
+    "APARCH": {"vol": "APARCH", "o": 1, "power": 2.0},
+    "FIGARCH": {"vol": "FIGARCH", "o": 0, "power": 2.0},
+}
+
+
+def _forecast_method(vol: str, power: float, h: int, method: str) -> str:
+    """arch has no analytic forecast beyond one step for these processes."""
+    if h > 1 and method == "analytic" and (vol in ("EGARCH", "APARCH") or power != 2):
+        return "simulation"
+    return method
+
+
+def _markers(vol: str, dist: str, power: float) -> dict[str, float]:
+    """Flags kept with the parameters, read by utils.volatility."""
+    flags = {vol.lower(): 1.0} if vol in ("EGARCH", "APARCH", "FIGARCH") else {}
+    if vol == "GARCH" and power != 2:
+        flags["tarch"] = 1.0
+    if dist == "ged":
+        flags["ged"] = 1.0
+    return flags
+
+
 class GARCH(VolatilityForecaster):
     """
     GARCH-family model (via the `arch` library) that forecasts the conditional
@@ -848,20 +876,63 @@ class GARCH(VolatilityForecaster):
         ).fit(disp="off", show_warning=False)
         if res.convergence_flag != 0:
             raise RuntimeError("GARCH estimation did not converge")
-        method = self.method
-        if self.vol == "EGARCH" and h > 1 and method == "analytic":
-            method = "simulation"  # arch: no analytic EGARCH forecast for h > 1
         fcst = res.forecast(
             horizon=h,
-            method=method,
+            method=_forecast_method(self.vol, self.power, h, self.method),
             simulations=self.simulations,
             random_state=np.random.RandomState(0),
             reindex=False,
         )
-        self._last_params = dict(res.params)
-        if self.vol == "EGARCH":
-            self._last_params["egarch"] = 1.0
+        self._last_params = {
+            **dict(res.params),
+            **_markers(self.vol, self.dist, self.power),
+        }
         return fcst.variance.to_numpy()[-1]
+
+
+class GJRGARCH(GARCH):
+    """GJR-GARCH(1,1): a negative return raises the variance more (leverage)."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, dist: str = "t", alias: str = "GJRGARCH", **kwargs):
+        super().__init__(vol="GARCH", o=1, dist=dist, alias=alias, **kwargs)
+
+
+class TARCH(GARCH):
+    """TARCH / ZARCH(1,1): GJR on the standard deviation instead of the variance."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, dist: str = "t", alias: str = "TARCH", **kwargs):
+        super().__init__(vol="GARCH", o=1, power=1.0, dist=dist, alias=alias, **kwargs)
+
+
+class EGARCH(GARCH):
+    """EGARCH(1,1,1): log-variance, asymmetric, no positivity constraint."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, dist: str = "t", alias: str = "EGARCH", **kwargs):
+        super().__init__(vol="EGARCH", o=1, dist=dist, alias=alias, **kwargs)
+
+
+class APARCH(GARCH):
+    """APARCH(1,1,1): asymmetric, with the power delta estimated."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, dist: str = "t", alias: str = "APARCH", **kwargs):
+        super().__init__(vol="APARCH", o=1, dist=dist, alias=alias, **kwargs)
+
+
+class FIGARCH(GARCH):
+    """FIGARCH(1,d,1): long memory in the variance (fractional d)."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, dist: str = "t", alias: str = "FIGARCH", **kwargs):
+        super().__init__(vol="FIGARCH", dist=dist, alias=alias, **kwargs)
 
 
 class EWMA(VolatilityForecaster):
@@ -897,12 +968,21 @@ class AutoGARCH(VolatilityForecaster):
     criterion. `y` must already hold returns (preferably x100).
     """
 
+    supported_targets = frozenset({"variance"})
+
     def __init__(
         self,
-        vols: tuple[str, ...] = ("GARCH", "GJR", "EGARCH"),
+        vols: tuple[str, ...] = (
+            "GARCH",
+            "GJR",
+            "TARCH",
+            "EGARCH",
+            "APARCH",
+            "FIGARCH",
+        ),
         max_p: int = 2,
         max_q: int = 2,
-        dists: tuple[str, ...] = ("normal", "t", "skewt"),
+        dists: tuple[str, ...] = ("normal", "t", "skewt", "ged"),
         mean: str = "Zero",
         ic: str = "bic",
         simulations: int = 1000,
@@ -910,11 +990,13 @@ class AutoGARCH(VolatilityForecaster):
     ):
         """
         Args:
-            vols (tuple[str, ...]): Volatility processes to try: "GARCH",
-                "GJR" (GARCH with o=1) and/or "EGARCH".
+            vols (tuple[str, ...]): Volatility processes to try, among the
+                keys of VOL_SPECS: "GARCH", "GJR", "TARCH", "EGARCH",
+                "APARCH", "FIGARCH".
             max_p (int): Largest order of the shocks (ARCH terms) to try.
             max_q (int): Largest order of the lagged variance (GARCH terms).
-            dists (tuple[str, ...]): Innovation distributions to try.
+            dists (tuple[str, ...]): Innovation distributions to try:
+                "normal", "t", "skewt", "ged".
             mean (str): Mean model, shared by all candidates.
             ic (str): Selection criterion: "bic" or "aic".
             simulations (int): Number of paths for the EGARCH forecast.
@@ -935,17 +1017,13 @@ class AutoGARCH(VolatilityForecaster):
             self.vols, range(1, self.max_p + 1), range(1, self.max_q + 1), self.dists
         )
         for vol, p, q, dist in grid:
+            if vol == "FIGARCH" and (p > 1 or q > 1):
+                continue  # arch: FIGARCH takes p and q in {0, 1}
+            spec = {**VOL_SPECS[vol], "p": p, "q": q, "dist": dist}
             try:
-                res = arch_model(
-                    y,
-                    mean=self.mean,
-                    vol="EGARCH" if vol == "EGARCH" else "GARCH",
-                    p=p,
-                    o=1 if vol == "GJR" else 0,
-                    q=q,
-                    dist=dist,
-                    rescale=False,
-                ).fit(disp="off", show_warning=False)
+                res = arch_model(y, mean=self.mean, rescale=False, **spec).fit(
+                    disp="off", show_warning=False
+                )
             except Exception:
                 continue
             if res.convergence_flag != 0:
@@ -953,15 +1031,18 @@ class AutoGARCH(VolatilityForecaster):
             value = res.bic if self.ic == "bic" else res.aic
             if value < best_ic:
                 best_res, best_ic, best_spec = res, value, (vol, p, q, dist)
+                self.selected_spec_ = spec
         if best_res is None:
             raise RuntimeError("no GARCH candidate converged")
         self.selected_ = best_spec
-        self._last_params = dict(best_res.params)
-        if best_spec[0] == "EGARCH":
-            self._last_params["egarch"] = 1.0
+        spec = self.selected_spec_
+        self._last_params = {
+            **dict(best_res.params),
+            **_markers(spec["vol"], spec["dist"], spec["power"]),
+        }
         fcst = best_res.forecast(
             horizon=h,
-            method="simulation" if best_spec[0] == "EGARCH" else "analytic",
+            method=_forecast_method(spec["vol"], spec["power"], h, "analytic"),
             simulations=self.simulations,
             random_state=np.random.RandomState(0),
             reindex=False,

@@ -14,7 +14,7 @@ from test_garch import _returns  # noqa: E402
 
 SCRIPT = [
     ("variance_diagnostics_tool", {}),
-    ("cross_validation_tool", {"models": ["GARCH", "EWMA"]}),
+    ("cross_validation_tool", {"models": ["GARCH"]}),  # EWMA added by the tool
     ("forecast_tool", {"model": "GARCH"}),
     ("detect_anomalies_tool", {"model": "GARCH", "level": 99}),
 ]
@@ -56,7 +56,16 @@ def _scripted_llm():
 def test_analyze_with_variance_target():
     llm, calls = _scripted_llm()
     tc = TimeCopilot(llm=FunctionModel(llm))
-    assert set(tc.variance_forecasters) == {"GARCH", "AutoGARCH", "EWMA"}
+    assert set(tc.variance_forecasters) == {
+        "GARCH",
+        "GJRGARCH",
+        "TARCH",
+        "EGARCH",
+        "APARCH",
+        "FIGARCH",
+        "AutoGARCH",
+        "EWMA",
+    }
     assert "GARCH" not in tc.forecasters
     result = tc.analyze(df=_returns(), h=5, freq="D", target="variance")
     assert tc.dataset.target == "variance"
@@ -73,6 +82,8 @@ def test_analyze_with_variance_target():
     assert result.output.model_comparison.startswith("QLIKE of 250 one-day-ahead")
     assert "Model Confidence Set" in result.output.model_comparison
     assert "Model Confidence Set" in calls["returns"]["cross_validation_tool"]
+    assert "EWMA" in calls["returns"]["cross_validation_tool"]
+    assert result.output.reason_for_selection.startswith("GARCH has a QLIKE of")
     assert len(result.cv_df) == 250
     assert result.output.risk_analysis.startswith("Fitted parameters:")
     assert "arch_lm=" in result.output.tsfeatures_analysis

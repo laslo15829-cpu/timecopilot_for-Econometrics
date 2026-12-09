@@ -37,10 +37,13 @@ from .models.adapters.sktime import SKTimeAdapter
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
+    EWMA,
+    GARCH,
     IMAPA,
     AutoARIMA,
     AutoCES,
     AutoETS,
+    AutoGARCH,
     CrostonClassic,
     DynamicOptimizedTheta,
     HistoricAverage,
@@ -63,6 +66,12 @@ DEFAULT_MODELS: list[Forecaster] = [
     Theta(),
     ZeroModel(),
     Prophet(),
+]
+
+DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
+    GARCH(),
+    AutoGARCH(),
+    EWMA(),
 ]
 
 TSFEATURES: dict[str, Callable] = {

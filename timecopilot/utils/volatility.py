@@ -127,6 +127,17 @@ def factual_text(result) -> dict[str, str]:
         scores = result.eval_df.drop(columns="metric").iloc[0].sort_values()
         values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
         comparison = f"QLIKE (lower is better): {values}. Lowest: {scores.index[0]}."
+        cv_df = getattr(result, "cv_df", None)
+        if cv_df is not None:
+            models = list(scores.index)
+            n = len(cv_df) // cv_df["unique_id"].nunique()
+            comparison = (
+                f"QLIKE of {n} one-day-ahead forecasts per series (lower is "
+                f"better): {values}. Lowest: {scores.index[0]}.\n"
+                + dm_summary(cv_df, result.eval_df, models)
+                + "\n"
+                + mcs_summary(cv_df, models)
+            )
     risk = "No forecast."
     fcst, params = result.fcst_df, result.fitted_params
     if fcst is not None and params is not None:

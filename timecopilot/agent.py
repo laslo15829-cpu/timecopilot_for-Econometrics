@@ -56,7 +56,10 @@ from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
 from .utils.volatility import (
     add_risk_columns,
     describe_params,
+    dm_summary,
     factual_text,
+    mcs_summary,
+    one_step_cv,
     price_warning,
 )
 
@@ -1051,11 +1054,17 @@ class TimeCopilot:
                     )
                 callable_models.append(available[str_model])
             forecaster = TimeCopilotForecaster(models=callable_models)
-            fcst_cv = forecaster.cross_validation(
-                df=ctx.deps.df,
-                h=ctx.deps.h,
-                freq=ctx.deps.freq,
-            )
+            shortest = int(ctx.deps.df.groupby("unique_id").size().min())
+            n_test = min(250, shortest - 250)
+            one_step = ctx.deps.target == "variance" and n_test >= 50
+            if one_step:
+                fcst_cv = one_step_cv(ctx.deps.df, callable_models, n_test)
+            else:
+                fcst_cv = forecaster.cross_validation(
+                    df=ctx.deps.df,
+                    h=ctx.deps.h,
+                    freq=ctx.deps.freq,
+                )
             eval_df = ctx.deps.evaluate_forecast_df(
                 forecast_df=fcst_cv,
                 models=[model.alias for model in callable_models],
@@ -1066,7 +1075,16 @@ class TimeCopilot:
             ).mean(numeric_only=True)
             self.eval_df = eval_df
             self.eval_forecasters = models
-            return _transform_eval_to_text(eval_df, models)
+            text = _transform_eval_to_text(eval_df, models)
+            self.cv_df = fcst_cv if one_step else None
+            if one_step:
+                text = (
+                    f"QLIKE of {n_test} one-day-ahead forecasts: {text}\n"
+                    + dm_summary(fcst_cv, eval_df, models)
+                    + "\n"
+                    + mcs_summary(fcst_cv, models)
+                )
+            return text
 
         @self.forecasting_agent.tool
         async def forecast_tool(
@@ -1364,6 +1382,7 @@ class TimeCopilot:
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
         result.fitted_params = getattr(self, "fitted_params", None)
+        result.cv_df = getattr(self, "cv_df", None)
         if self.dataset.target == "variance":
             for field, text in factual_text(result).items():
                 setattr(result.output, field, text)
@@ -1620,6 +1639,7 @@ class AsyncTimeCopilot(TimeCopilot):
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
         result.fitted_params = getattr(self, "fitted_params", None)
+        result.cv_df = getattr(self, "cv_df", None)
         if self.dataset.target == "variance":
             for field, text in factual_text(result).items():
                 setattr(result.output, field, text)

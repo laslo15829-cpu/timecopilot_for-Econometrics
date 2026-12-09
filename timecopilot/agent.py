@@ -84,6 +84,8 @@ forecasts their conditional variance. This overrides the system prompt:
   better), not MASE.
 - is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
 - Skip detect_anomalies_tool: it is not available for this target.
+- Fill risk_analysis: explain the fitted parameters, the persistence and the
+  half-life of a shock, sigma, and the 99% VaR and ES returned by forecast_tool.
 """
 
 TSFEATURES: dict[str, Callable] = {
@@ -171,16 +173,19 @@ class ForecastAgentOutput(BaseModel):
         eval_df: pd.DataFrame | None = None,
         fcst_df: pd.DataFrame | None = None,
         anomalies_df: pd.DataFrame | None = None,
+        target: str = "mean",
     ) -> None:
         """Pretty print the forecast results using rich formatting."""
         console = console or Console()
+        baseline = "EWMA" if target == "variance" else "Seasonal Naive"
+        metric = "QLIKE" if target == "variance" else "MASE"
 
         # Create header with title and overview
         header = Panel(
             f"[bold cyan]{self.selected_model}[/bold cyan] forecast analysis\n"
             f"[{'green' if self.is_better_than_seasonal_naive else 'red'}]"
             f"{'Better' if self.is_better_than_seasonal_naive else 'Not better'} "
-            "than Seasonal Naive[/"
+            f"than {baseline}[/"
             f"{'green' if self.is_better_than_seasonal_naive else 'red'}]",
             title="[bold blue]TimeCopilot Forecast[/bold blue]",
             style="blue",
@@ -224,7 +229,7 @@ class ForecastAgentOutput(BaseModel):
             title="Model Performance", show_header=True, title_style="bold yellow"
         )
         model_scores.add_column("Model", style="yellow")
-        model_scores.add_column("MASE", style="cyan", justify="right")
+        model_scores.add_column(metric, style="cyan", justify="right")
 
         # Use eval_df if available (attached after forecast run)
         if eval_df is not None:
@@ -322,6 +327,14 @@ class ForecastAgentOutput(BaseModel):
 
         console.print("\n[bold]4. Anomaly Detection[/bold]")
         console.print(anomaly_analysis)
+        if self.risk_analysis:
+            console.print("\n[bold]Risk[/bold]")
+            console.print(
+                Panel(
+                    self.risk_analysis,
+                    title="[bold red]Volatility and VaR[/bold red]",
+                )
+            )
 
         if user_response:
             console.print("\n[bold]5. Additional Information[/bold]")
@@ -1340,6 +1353,7 @@ class TimeCopilot:
         result.eval_df = getattr(self, "eval_df", None)
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
+        result.fitted_params = getattr(self, "fitted_params", None)
         return result
 
     def forecast(
@@ -1592,6 +1606,7 @@ class AsyncTimeCopilot(TimeCopilot):
         result.eval_df = getattr(self, "eval_df", None)
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
+        result.fitted_params = getattr(self, "fitted_params", None)
         return result
 
     async def forecast(

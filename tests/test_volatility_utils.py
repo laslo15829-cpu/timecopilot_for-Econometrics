@@ -4,6 +4,7 @@ from arch.univariate import GARCH as GARCHVol
 from arch.univariate import StudentsT, ZeroMean
 
 from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
+from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
 from timecopilot.utils.volatility import (
     add_risk_columns,
     christoffersen,
@@ -159,3 +160,18 @@ def test_christoffersen():
     assert christoffersen(hits)[1] > 0.05
     hits[100:110] = True  # 13 exceedances, ten in a row
     assert christoffersen(hits)[1] < 0.01
+
+
+def test_target_priority():
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2024-01-01", periods=300), "y": 0.0}
+    )
+
+    def finalize(query_target, explicit):
+        params = DatasetParams(freq="B", h=5, seasonality=5, target=query_target)
+        return ExperimentDatasetParser._finalize_params(params, df, explicit).target
+
+    assert finalize("variance", None) == "variance"  # read from the query
+    assert finalize("variance", "mean") == "mean"  # explicit wins
+    assert finalize("volatility", None) == "mean"  # nonsense ignored
+    assert finalize(None, None) == "mean"  # default

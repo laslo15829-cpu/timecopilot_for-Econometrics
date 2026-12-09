@@ -1365,7 +1365,7 @@ class TimeCopilot:
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and anomaly analysis.
 
@@ -1388,9 +1388,10 @@ class TimeCopilot:
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
-            target: Forecast target: `"mean"` (default) forecasts the level of
-                the series; `"variance"` forecasts the conditional variance of
-                returns (`y` must already hold returns).
+            target: Forecast target: `"mean"` forecasts the level of the
+                series; `"variance"` forecasts the conditional variance of
+                returns (`y` must already hold returns). None (default): read
+                from the query, else `"mean"`.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1403,7 +1404,7 @@ class TimeCopilot:
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
-        if target not in ("mean", "variance"):
+        if target not in (None, "mean", "variance"):
             raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
         self.dataset = experiment_dataset_parser.parse(
             df,
@@ -1413,6 +1414,7 @@ class TimeCopilot:
             query,
             target,
         )
+        target = self.dataset.target
         query = query if query else "complete system prompt"
         if target == "variance":
             query += VARIANCE_INSTRUCTIONS.format(
@@ -1444,7 +1446,7 @@ class TimeCopilot:
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and analysis.
 
@@ -1471,7 +1473,7 @@ class TimeCopilot:
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
-            target: Forecast target: `"mean"` (default) or `"variance"` (see
+            target: Forecast target: `"mean"`, `"variance"` or None (see
                 `analyze`).
 
         Returns:
@@ -1542,7 +1544,7 @@ class TimeCopilot:
         self._maybe_raise_if_not_queryable()
 
         if self._maybe_rerun(query):
-            self.analyze(df=self.dataset.df, query=query)
+            self.analyze(df=self.dataset.df, query=query, target=self.dataset.target)
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)
@@ -1606,7 +1608,7 @@ class AsyncTimeCopilot(TimeCopilot):
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
@@ -1645,7 +1647,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 - "detect anomalies with 95% confidence"
                 - "plot the time series data"
                 - "forecast and detect anomalies"
-            target: Forecast target: `"mean"` (default) or `"variance"` (see
+            target: Forecast target: `"mean"`, `"variance"` or None (see
                 `TimeCopilot.analyze`).
 
         Returns:
@@ -1660,7 +1662,7 @@ class AsyncTimeCopilot(TimeCopilot):
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
-        if target not in ("mean", "variance"):
+        if target not in (None, "mean", "variance"):
             raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
         self.dataset = await experiment_dataset_parser.parse_async(
             df,
@@ -1670,6 +1672,7 @@ class AsyncTimeCopilot(TimeCopilot):
             query,
             target,
         )
+        target = self.dataset.target
         if target == "variance":
             query = (query or "complete system prompt") + VARIANCE_INSTRUCTIONS.format(
                 models=", ".join(self.variance_forecasters)
@@ -1701,7 +1704,7 @@ class AsyncTimeCopilot(TimeCopilot):
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
-        target: str = "mean",
+        target: str | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously generate forecast and analysis for the provided
@@ -1734,7 +1737,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
-            target: Forecast target: `"mean"` (default) or `"variance"` (see
+            target: Forecast target: `"mean"`, `"variance"` or None (see
                 `analyze`).
 
         Returns:
@@ -1807,7 +1810,9 @@ class AsyncTimeCopilot(TimeCopilot):
         # fmt: on
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
-            await self.analyze(df=self.dataset.df, query=query)
+            await self.analyze(
+                df=self.dataset.df, query=query, target=self.dataset.target
+            )
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)
@@ -1878,7 +1883,9 @@ class AsyncTimeCopilot(TimeCopilot):
         # fmt: on
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
-            await self.analyze(df=self.dataset.df, query=query)
+            await self.analyze(
+                df=self.dataset.df, query=query, target=self.dataset.target
+            )
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)

@@ -1246,6 +1246,22 @@ class TimeCopilot:
                 )
             return output
 
+    # Tables filled by the tools during a run (see analyze).
+    _RUN_STATE = (
+        "fcst_df",
+        "eval_df",
+        "features_df",
+        "anomalies_df",
+        "fitted_params",
+        "cv_df",
+        "eval_forecasters",
+    )
+
+    def _reset_run_state(self) -> None:
+        """Forget the tables of the previous run: a skipped tool gives None."""
+        for name in self._RUN_STATE:
+            setattr(self, name, None)
+
     def _models_for(self, target: str) -> dict[str, Forecaster]:
         if target == "variance":
             return self.variance_forecasters
@@ -1436,6 +1452,7 @@ class TimeCopilot:
             if warning:
                 warnings.warn(warning, stacklevel=2)
                 query += "\n" + warning
+        self._reset_run_state()
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,
@@ -1693,6 +1710,7 @@ class AsyncTimeCopilot(TimeCopilot):
             if warning:
                 warnings.warn(warning, stacklevel=2)
                 query += "\n" + warning
+        self._reset_run_state()
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,

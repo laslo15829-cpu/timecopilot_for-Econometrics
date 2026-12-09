@@ -2,7 +2,7 @@
 
 import numpy as np
 import pandas as pd
-from arch.univariate import Normal, SkewStudent, StudentsT
+from arch.univariate import GeneralizedError, Normal, SkewStudent, StudentsT
 from scipy import stats
 from scipy.special import xlogy
 
@@ -30,11 +30,18 @@ def price_warning(df: pd.DataFrame) -> str:
     )
 
 
+# Flags stored with the parameters by the models (see models/stats.py). They
+# are not parameters: they say how to read the others.
+MARKERS = ("egarch", "aparch", "figarch", "tarch", "ged", "gas", "logvar")
+
+
 def _innovation_law(params: dict | None):
     """The arch distribution of the fitted model, and its parameters."""
     params = params or {}
     if "eta" in params and "lambda" in params:
         return SkewStudent(), [params["eta"], params["lambda"]]
+    if params.get("ged"):
+        return GeneralizedError(), [params["nu"]]
     if "nu" in params:
         return StudentsT(), [params["nu"]]
     return Normal(), []
@@ -57,11 +64,20 @@ def add_risk_columns(fcst_df, model, params_by_id, alpha=0.01):
 
 
 def persistence(params: dict) -> float:
-    """alpha + beta + gamma / 2 of a GARCH or GJR; beta alone for an EGARCH."""
+    """alpha + beta + gamma / 2 of a GARCH or GJR; beta alone for an EGARCH;
+    phi for the AR(1) log-variance models (Beta-t-EGARCH, StochVol).
+
+    nan when there is no simple formula (APARCH, FIGARCH, TARCH, HAR): the
+    report then says n/a rather than a wrong number.
+    """
 
     def total(prefix):
         return sum(v for k, v in params.items() if k.startswith(prefix))
 
+    if "phi" in params and (params.get("gas") or params.get("logvar")):
+        return float(params["phi"])
+    if any(params.get(k) for k in ("aparch", "figarch", "tarch", "logvar")):
+        return float("nan")
     if params.get("egarch"):
         return total("beta")
     return total("alpha") + total("beta") + total("gamma") / 2
@@ -69,6 +85,8 @@ def persistence(params: dict) -> float:
 
 def half_life(p: float) -> float:
     """Number of periods for a variance shock to lose half its effect."""
+    if not np.isfinite(p):
+        return float("nan")
     return float(np.log(0.5) / np.log(p)) if 0 < p < 1 else float("inf")
 
 
@@ -80,11 +98,12 @@ def describe_params(params_by_id: dict) -> str:
             lines.append(f"{uid}: fallback to the sample variance (no fit)")
             continue
         pers = persistence(p)
-        values = ", ".join(f"{k}={v:.4f}" for k, v in p.items())
-        lines.append(
-            f"{uid}: {values}; persistence={pers:.4f}; "
-            f"half-life={half_life(pers):.1f} periods"
-        )
+        values = ", ".join(f"{k}={v:.4f}" for k, v in p.items() if k not in MARKERS)
+        if np.isfinite(pers):
+            tail = f"persistence={pers:.4f}; half-life={half_life(pers):.1f} periods"
+        else:
+            tail = "persistence: n/a (no simple formula for this model)"
+        lines.append(f"{uid}: {values}; {tail}")
     return "Fitted parameters:\n" + "\n".join(lines)
 
 
@@ -220,8 +239,10 @@ def one_step_forecasts(model, y, n_test: int) -> np.ndarray:
             if t + 1 >= split:
                 out[t + 1 - split] = sigma2
         return out
+    if hasattr(model, "_one_step"):  # models outside arch: their own filter
+        return model._one_step(y, n_test)
     model._forecast_variance(y[:split], 1)  # estimation part only
-    params = [v for k, v in model._last_params.items() if k != "egarch"]
+    params = [v for k, v in model._last_params.items() if k not in MARKERS]
     fixed = arch_model(y, rescale=False, **_arch_spec(model)).fix(params)
     fcst = fixed.forecast(start=split - 1, horizon=1, reindex=False)
     return fcst.variance.to_numpy()[:-1, 0]  # the last row is beyond the data

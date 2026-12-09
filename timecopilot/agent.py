@@ -113,9 +113,8 @@ forecasts their conditional variance. This overrides the system prompt:
 - tsfeatures_analysis, model_comparison, risk_analysis and anomaly_analysis
   are replaced by factual text computed from the numbers: do not interpret,
   a short placeholder is enough there.
-- reason_for_selection: one or two short sentences that cite the QLIKE values
-  of the selected model and of EWMA, and whether the Diebold-Mariano test
-  finds the gap significant (p-value < 0.05). No other interpretation.
+- reason_for_selection is also replaced by factual text: a placeholder is
+  enough there.
 - model_details and forecast_analysis: one short factual sentence each. No
   speculation about causes or market regimes.
 """
@@ -396,6 +395,36 @@ def _transform_features_to_text(features_df: pd.DataFrame) -> str:
         f"{features_df.to_json(orient='index')}"
     )
     return output
+
+
+def _mean_factual_text(result) -> dict[str, str]:
+    """Factual text for the mean target, built only from the numbers."""
+    out = {}
+    if result.features_df is not None and not result.features_df.empty:
+        out["tsfeatures_analysis"] = "\n".join(
+            f"{uid}: " + ", ".join(f"{k}={v:.4g}" for k, v in row.items())
+            for uid, row in result.features_df.iterrows()
+        )
+    if result.eval_df is not None:
+        scores = result.eval_df.drop(columns="metric").iloc[0].sort_values()
+        model = result.output.selected_model
+        values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
+        out["model_comparison"] = (
+            f"MASE (lower is better): {values}. Lowest: {scores.index[0]}."
+        )
+        out["reason_for_selection"] = (
+            f"{model} has a MASE of {scores[model]:.4f}, against "
+            f"{scores['SeasonalNaive']:.4f} for the SeasonalNaive baseline."
+        )
+    if result.anomalies_df is not None:
+        n = len(result.anomalies_df)
+        out["anomaly_analysis"] = "; ".join(
+            f"{c.removesuffix('-anomaly')}: {int(result.anomalies_df[c].sum())} "
+            f"anomalies out of {n} points"
+            for c in result.anomalies_df.columns
+            if c.endswith("-anomaly")
+        )
+    return out
 
 
 def _transform_eval_to_text(eval_df: pd.DataFrame, models: list[str]) -> str:
@@ -1488,8 +1517,11 @@ class TimeCopilot:
         result.fitted_params = getattr(self, "fitted_params", None)
         result.cv_df = getattr(self, "cv_df", None)
         if self.dataset.target == "variance":
-            for field, text in factual_text(result).items():
-                setattr(result.output, field, text)
+            texts = factual_text(result)
+        else:
+            texts = _mean_factual_text(result)
+        for field, text in texts.items():
+            setattr(result.output, field, text)
         return result
 
     def forecast(
@@ -1747,8 +1779,11 @@ class AsyncTimeCopilot(TimeCopilot):
         result.fitted_params = getattr(self, "fitted_params", None)
         result.cv_df = getattr(self, "cv_df", None)
         if self.dataset.target == "variance":
-            for field, text in factual_text(result).items():
-                setattr(result.output, field, text)
+            texts = factual_text(result)
+        else:
+            texts = _mean_factual_text(result)
+        for field, text in texts.items():
+            setattr(result.output, field, text)
         return result
 
     async def forecast(

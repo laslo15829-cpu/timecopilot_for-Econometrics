@@ -83,6 +83,7 @@ def test_analyze_with_variance_target():
     assert "Model Confidence Set" in result.output.model_comparison
     assert "Model Confidence Set" in calls["returns"]["cross_validation_tool"]
     assert "EWMA" in calls["returns"]["cross_validation_tool"]
+    assert result.output.reason_for_selection.startswith("GARCH has a QLIKE of")
     assert len(result.cv_df) == 250
     assert result.output.risk_analysis.startswith("Fitted parameters:")
     assert "arch_lm=" in result.output.tsfeatures_analysis

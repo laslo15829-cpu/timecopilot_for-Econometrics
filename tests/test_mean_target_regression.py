@@ -251,7 +251,21 @@ def test_evaluation_metric_is_mase():
 def test_analyze_calls_the_four_tools_in_order():
     _, script, _, result = _run()
     assert script.tool_calls == [name for name, _ in SCRIPT]
-    assert result.output == ForecastAgentOutput(**FINAL_OUTPUT)
+    # PR 6, level 4: the fields with numbers are written by the code.
+    factual = {
+        "tsfeatures_analysis",
+        "model_comparison",
+        "reason_for_selection",
+        "anomaly_analysis",
+    }
+    out = result.output.model_dump()
+    expected = ForecastAgentOutput(**FINAL_OUTPUT).model_dump()
+    assert {k: v for k, v in out.items() if k not in factual} == {
+        k: v for k, v in expected.items() if k not in factual
+    }
+    assert out["model_comparison"].startswith("MASE (lower is better): ")
+    assert out["reason_for_selection"].startswith(f"{SELECTED_MODEL} has a MASE of")
+    assert "anomalies out of" in out["anomaly_analysis"]
 
 
 def test_analyze_returns_the_expected_dataframes():

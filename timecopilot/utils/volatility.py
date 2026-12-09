@@ -135,8 +135,9 @@ def volatility_report(result) -> str:
 def factual_text(result) -> dict[str, str]:
     """Factual text for the variance target, built only from the numbers.
 
-    Replaces the LLM's free text in tsfeatures_analysis, model_comparison and
-    risk_analysis, so that these fields never contain an interpretation.
+    Replaces the LLM's free text in tsfeatures_analysis, model_comparison,
+    reason_for_selection, risk_analysis and anomaly_analysis, so that these
+    fields hold no number written by the LLM.
     """
     features = "No time series features computed."
     if result.features_df is not None and not result.features_df.empty:
@@ -182,9 +183,20 @@ def factual_text(result) -> dict[str, str]:
         var_col = next(c for c in bt.columns if c.startswith(f"{model}-VaR-"))
         alpha = 1 - int(var_col.rsplit("-", 1)[1]) / 100
         anomalies = backtest_summary(bt, model, alpha)
+    reason = "No model comparison."
+    if result.eval_df is not None:
+        scores = result.eval_df.drop(columns="metric").iloc[0]
+        model = result.output.selected_model
+        reason = (
+            f"{model} has a QLIKE of {scores[model]:.4f}, against "
+            f"{scores['EWMA']:.4f} for the EWMA baseline; lowest: "
+            f"{scores.idxmin()} ({scores.min():.4f}). Diebold-Mariano and MCS "
+            "results are in the model comparison above."
+        )
     return {
         "tsfeatures_analysis": features,
         "model_comparison": comparison,
+        "reason_for_selection": reason,
         "risk_analysis": risk,
         "anomaly_analysis": anomalies,
     }

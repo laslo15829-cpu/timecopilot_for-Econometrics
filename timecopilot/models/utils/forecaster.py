@@ -110,8 +110,10 @@ class VolatilityForecaster(Forecaster):
         offset = pd.tseries.frequencies.to_offset(inferred_freq)
         df = maybe_convert_col_to_datetime(df, "ds").sort_values(["unique_id", "ds"])
         out = []
+        self.fitted_params_ = {}  # new
         for uid, series in df.groupby("unique_id", sort=False):
             y = series["y"].to_numpy(dtype=float)
+            self._last_params = {}  # new
             try:
                 variance = np.asarray(self._forecast_variance(y, h), dtype=float)
                 if variance.shape != (h,) or not np.all(np.isfinite(variance)):
@@ -119,6 +121,8 @@ class VolatilityForecaster(Forecaster):
             except Exception:
                 # Fallback: the sample variance of the returns, flat over h.
                 variance = np.full(h, np.var(y, ddof=1))
+                self._last_params = {}  # new: no parameters for the fallback
+            self.fitted_params_[uid] = self._last_params  # new
             last_ds = pd.Timestamp(series["ds"].iloc[-1])
             out.append(
                 pd.DataFrame(

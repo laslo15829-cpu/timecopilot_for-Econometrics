@@ -92,6 +92,10 @@ forecasts their conditional variance. This overrides the system prompt:
 - Select the model with the lowest QLIKE. tsfeatures_analysis,
   model_comparison and risk_analysis are replaced by factual text computed
   from the numbers: do not interpret, a short placeholder is enough there.
+- reason_for_selection: one or two short sentences that cite the QLIKE values
+  of the selected model and of EWMA. No other interpretation.
+- model_details, forecast_analysis and anomaly_analysis: one short factual
+  sentence each. No speculation about causes or market regimes.
 """
 
 TSFEATURES: dict[str, Callable] = {

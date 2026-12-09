@@ -87,7 +87,7 @@ def describe_params(params_by_id: dict) -> str:
 
 
 def volatility_report(result) -> str:
-    """Markdown report of a variance analysis, always in the same order."""
+    """Markdown report of a variance analysis: numbers, plus one short reason."""
     out = result.output
     lines = [f"# Volatility report: {out.selected_model}", ""]
     lines += ["## Data and diagnostics", out.tsfeatures_analysis, ""]
@@ -95,13 +95,11 @@ def volatility_report(result) -> str:
     if result.eval_df is not None:
         lines += ["```", result.eval_df.to_string(index=False), "```"]
     lines += [out.model_comparison, ""]
-    lines += ["## Selected model", out.reason_for_selection, out.model_details]
-    if getattr(result, "fitted_params", None):
-        lines += ["", describe_params(result.fitted_params)]
-    lines += ["", "## Forecast and risk"]
+    lines += ["## Selected model", out.reason_for_selection, ""]
+    lines += ["## Forecast and risk"]
     if result.fcst_df is not None:
         lines += ["```", result.fcst_df.to_string(index=False), "```"]
-    lines += [out.risk_analysis or "", out.forecast_analysis, ""]
+    lines += [out.risk_analysis or "", ""]
     lines += ["## VaR backtest", out.anomaly_analysis, ""]
     lines += [
         "## Limits",

@@ -1259,6 +1259,7 @@ class TimeCopilot:
         freq: str | None = None,
         seasonality: int | None = None,
         query: str | None = None,
+        target: str = "mean",
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and anomaly analysis.
 
@@ -1281,6 +1282,9 @@ class TimeCopilot:
                 agent. You can embed `freq`, `h` or `seasonality` here in
                 plain English, they take precedence over the keyword
                 arguments.
+            target: Forecast target: `"mean"` (default) forecasts the level of
+                the series; `"variance"` forecasts the conditional variance of
+                returns (`y` must already hold returns).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1293,14 +1297,21 @@ class TimeCopilot:
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
+        if target not in ("mean", "variance"):
+            raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
         self.dataset = experiment_dataset_parser.parse(
             df,
             freq,
             h,
             seasonality,
             query,
+            target,
         )
         query = query if query else "complete system prompt"
+        if target == "variance":
+            query += VARIANCE_INSTRUCTIONS.format(
+                models=", ".join(self.variance_forecasters)
+            )
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,

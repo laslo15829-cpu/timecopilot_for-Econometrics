@@ -1,0 +1,64 @@
+"""End-to-end test of the variance target, with a scripted (offline) LLM."""
+
+import json
+import sys
+from pathlib import Path
+
+from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
+
+from timecopilot.agent import TimeCopilot
+
+sys.path.insert(0, str(Path(__file__).parent / "models"))
+from test_garch import _returns  # noqa: E402
+
+SCRIPT = [
+    ("cross_validation_tool", {"models": ["GARCH", "EWMA"]}),
+    ("forecast_tool", {"model": "GARCH"}),
+]
+FINAL_OUTPUT = {
+    "tsfeatures_analysis": "-",
+    "selected_model": "GARCH",
+    "model_details": "-",
+    "model_comparison": "-",
+    "is_better_than_seasonal_naive": True,
+    "reason_for_selection": "-",
+    "forecast_analysis": "-",
+    "anomaly_analysis": "-",
+    "user_query_response": None,
+}
+
+
+def _scripted_llm():
+    calls = {"step": 0, "returns": {}, "prompt": ""}
+
+    def llm(messages, info):
+        for message in messages:
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    calls["returns"][part.tool_name] = str(part.content)
+                if getattr(part, "part_kind", "") == "user-prompt":
+                    calls["prompt"] = str(part.content)
+        step = calls["step"]
+        calls["step"] += 1
+        name, args = (
+            SCRIPT[step] if step < len(SCRIPT) else ("final_result", FINAL_OUTPUT)
+        )
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name=name, args=json.dumps(args))]
+        )
+
+    return llm, calls
+
+
+def test_analyze_with_variance_target():
+    llm, calls = _scripted_llm()
+    tc = TimeCopilot(llm=FunctionModel(llm))
+    assert set(tc.variance_forecasters) == {"GARCH", "AutoGARCH", "EWMA"}
+    assert "GARCH" not in tc.forecasters
+    result = tc.analyze(df=_returns(), h=5, freq="D", target="variance")
+    assert tc.dataset.target == "variance"
+    assert result.eval_df["metric"].tolist() == ["qlike"]
+    assert list(result.fcst_df.columns) == ["unique_id", "ds", "GARCH"]
+    assert "Forecast target: VARIANCE" in calls["prompt"]
+    assert "EWMA:" in calls["returns"]["cross_validation_tool"]

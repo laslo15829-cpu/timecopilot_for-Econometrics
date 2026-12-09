@@ -201,6 +201,7 @@ def test_output_schema_is_frozen():
         "forecast_analysis",
         "anomaly_analysis",
         "user_query_response",
+        "risk_analysis",
     ]
 
 

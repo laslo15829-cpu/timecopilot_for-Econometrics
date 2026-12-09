@@ -53,7 +53,7 @@ from .models.stats import (
     ZeroModel,
 )
 from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
-from .utils.volatility import price_warning
+from .utils.volatility import add_risk_columns, describe_params, price_warning
 
 DEFAULT_MODELS: list[Forecaster] = [
     ADIDA(),
@@ -154,6 +154,14 @@ class ForecastAgentOutput(BaseModel):
             "The response to the user's query, if any. "
             "If the user did not provide a query, this field will be None."
         )
+    )
+    risk_analysis: str | None = Field(
+        default=None,
+        description=(
+            "Only for the variance target: interpretation of the fitted "
+            "parameters (persistence, half-life of a shock), of sigma and of "
+            "the 99% VaR and ES. None for the mean target."
+        ),
     )
 
     def prettify(
@@ -1063,6 +1071,12 @@ class TimeCopilot:
                 h=ctx.deps.h,
                 freq=ctx.deps.freq,
             )
+            if ctx.deps.target == "variance":
+                params = callable_model.fitted_params_
+                fcst_df = add_risk_columns(fcst_df, model, params, alpha=0.01)
+                self.fitted_params = params
+                self.fcst_df = fcst_df
+                return _transform_fcst_to_text(fcst_df) + "\n" + describe_params(params)
             self.fcst_df = fcst_df
             return _transform_fcst_to_text(fcst_df)
 

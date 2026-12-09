@@ -59,7 +59,14 @@ def test_analyze_with_variance_target():
     result = tc.analyze(df=_returns(), h=5, freq="D", target="variance")
     assert tc.dataset.target == "variance"
     assert result.eval_df["metric"].tolist() == ["qlike"]
-    assert list(result.fcst_df.columns) == ["unique_id", "ds", "GARCH"]
+    assert list(result.fcst_df.columns) == [
+        "unique_id",
+        "ds",
+        "GARCH",
+        "GARCH-sigma",
+        "GARCH-VaR-99",
+        "GARCH-ES-99",
+    ]
     assert "Forecast target: VARIANCE" in calls["prompt"]
     assert "EWMA:" in calls["returns"]["cross_validation_tool"]
 

@@ -442,7 +442,7 @@ class TimeCopilot:
         """
 
         if forecasters is None:
-            forecasters = DEFAULT_MODELS
+            forecasters = DEFAULT_MODELS + DEFAULT_VARIANCE_MODELS
         combined_forecasters = []
         sktime_forecasters = []
         for f in forecasters:

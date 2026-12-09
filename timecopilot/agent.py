@@ -1094,8 +1094,9 @@ class TimeCopilot:
             """
             callable_models = []
             available = self._models_for(ctx.deps.target)
-            if ctx.deps.target == "variance" and "EWMA" not in models:
-                models = [*models, "EWMA"]  # the baseline is always measured
+            baseline = "EWMA" if ctx.deps.target == "variance" else "SeasonalNaive"
+            if baseline not in models:
+                models = [*models, baseline]  # the baseline is always measured
             for str_model in models:
                 if str_model not in available:
                     raise ModelRetry(

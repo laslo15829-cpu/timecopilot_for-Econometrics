@@ -1,10 +1,16 @@
 """Guards against values invented or reused by the LLM (mean and variance)."""
 
+import sys
+from pathlib import Path
+
 import pytest
 from utilsforecast.data import generate_series
 
 from timecopilot.agent import TimeCopilot
 from timecopilot.models.stats import SeasonalNaive
+
+sys.path.insert(0, str(Path(__file__).parent))
+import test_mean_target_regression as mean  # noqa: E402
 
 
 def _series():
@@ -30,3 +36,16 @@ def test_previous_run_tables_are_forgotten(monkeypatch):
     with pytest.raises(RuntimeError, match="stop after the reset"):
         tc.analyze(_series(), h=2, freq="D", seasonality=1, target="mean")
     assert seen and all(value is None for value in seen.values())
+
+
+# --- Level 2: the baseline is always compared --------------------------------
+
+
+def test_seasonal_naive_is_always_compared():
+    mean.SCRIPT[1] = ("cross_validation_tool", {"models": ["HistoricAverage"]})
+    try:
+        _, script, _, result = mean._run()
+    finally:
+        mean.SCRIPT[1] = ("cross_validation_tool", {"models": mean.CV_MODELS})
+    assert "SeasonalNaive" in result.eval_df.columns
+    assert "SeasonalNaive" in script.tool_returns["cross_validation_tool"]

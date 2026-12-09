@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 from arch.univariate import Normal, SkewStudent, StudentsT
+from scipy import stats
 
 
 def looks_like_prices(y) -> bool:
@@ -288,3 +289,19 @@ def dm_summary(cv_df, eval_df, models, h: int = 1) -> str:
             f"Diebold-Mariano {best} vs {other}: stat={stat:.2f}, p-value={p:.3f}"
         )
     return "\n".join(lines)
+
+
+def variance_diagnostics(y, lags: int = 10) -> dict[str, float]:
+    """p-values of the tests run before modelling a variance."""
+    from arch.unitroot import ADF, KPSS
+    from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch
+
+    y = np.asarray(y, dtype=float)
+    return {
+        "arch_lm": float(het_arch(y - y.mean(), nlags=lags)[1]),
+        "ljungbox_y": float(acorr_ljungbox(y, lags=[lags])["lb_pvalue"].iloc[0]),
+        "ljungbox_y2": float(acorr_ljungbox(y**2, lags=[lags])["lb_pvalue"].iloc[0]),
+        "adf": float(ADF(y).pvalue),
+        "kpss": float(KPSS(y).pvalue),
+        "jarque_bera": float(stats.jarque_bera(y).pvalue),
+    }

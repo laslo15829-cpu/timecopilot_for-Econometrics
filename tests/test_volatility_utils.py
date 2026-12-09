@@ -15,6 +15,7 @@ from timecopilot.utils.volatility import (
     persistence,
     price_warning,
     qlike_pointwise,
+    variance_diagnostics,
 )
 
 
@@ -143,3 +144,9 @@ def test_mcs_with_identical_forecasts():
     cv["SAME"] = cv["GOOD"]
     text = mcs_summary(cv, models + ["SAME"])
     assert "GOOD p=1.000" in text and "SAME p=1.000" in text
+
+
+def test_arch_lm_separates_garch_from_noise():
+    assert variance_diagnostics(_returns())["arch_lm"] < 0.01
+    noise = np.random.default_rng(1).normal(size=1500)
+    assert variance_diagnostics(noise)["arch_lm"] > 0.05

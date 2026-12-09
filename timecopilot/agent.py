@@ -61,6 +61,7 @@ from .utils.volatility import (
     mcs_summary,
     one_step_cv,
     price_warning,
+    variance_diagnostics,
 )
 
 DEFAULT_MODELS: list[Forecaster] = [
@@ -94,6 +95,7 @@ forecasts their conditional variance. This overrides the system prompt:
 - Skip detect_anomalies_tool: it is not available for this target.
 - cross_validation_tool compares one-day-ahead forecasts over the last 250
   days and returns Diebold-Mariano p-values and the Model Confidence Set.
+- Start with variance_diagnostics_tool instead of tsfeatures_tool.
 - Select the model with the lowest QLIKE. tsfeatures_analysis,
   model_comparison and risk_analysis are replaced by factual text computed
   from the numbers: do not interpret, a short placeholder is enough there.
@@ -1032,6 +1034,35 @@ class TimeCopilot:
             features_df = features_df.rename_axis("unique_id")  # type: ignore
             self.features_df = features_df
             return _transform_features_to_text(features_df)
+
+        @self.forecasting_agent.tool
+        async def variance_diagnostics_tool(
+            ctx: RunContext[ExperimentDataset],
+        ) -> str:
+            """Test the returns for ARCH effects, autocorrelation, stationarity
+            and fat tails. Only for the variance target.
+
+            Returns:
+                p-values of the ARCH-LM, Ljung-Box (y and y**2), ADF, KPSS and
+                Jarque-Bera tests, one line per series.
+            """
+            if ctx.deps.target != "variance":
+                raise ModelRetry(
+                    "variance_diagnostics_tool is only for the variance target."
+                )
+            lines, rows = [], {}
+            for uid, series in ctx.deps.df.groupby("unique_id"):
+                pvalues = variance_diagnostics(series["y"])
+                rows[uid] = pvalues
+                tests = ", ".join(f"{k} p={v:.3g}" for k, v in pvalues.items())
+                lines.append(f"{uid}: {tests}")
+            self.features_df = pd.DataFrame.from_dict(rows, orient="index")
+            self.features_df = self.features_df.rename_axis("unique_id")
+            return (
+                "Null hypotheses: arch_lm no ARCH effect; ljungbox_y and "
+                "ljungbox_y2 no autocorrelation of y and y**2; adf unit root; "
+                "kpss stationarity; jarque_bera normality.\n" + "\n".join(lines)
+            )
 
         @self.forecasting_agent.tool
         async def cross_validation_tool(

@@ -38,9 +38,14 @@ from .models.adapters.sktime import SKTimeAdapter
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
+    APARCH,
+    EGARCH,
     EWMA,
+    FIGARCH,
     GARCH,
+    GJRGARCH,
     IMAPA,
+    TARCH,
     AutoARIMA,
     AutoCES,
     AutoETS,
@@ -83,6 +88,11 @@ DEFAULT_MODELS: list[Forecaster] = [
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     GARCH(),
+    GJRGARCH(),
+    TARCH(),
+    EGARCH(),
+    APARCH(),
+    FIGARCH(),
     AutoGARCH(),
     EWMA(),
 ]

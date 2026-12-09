@@ -56,7 +56,16 @@ def _scripted_llm():
 def test_analyze_with_variance_target():
     llm, calls = _scripted_llm()
     tc = TimeCopilot(llm=FunctionModel(llm))
-    assert set(tc.variance_forecasters) == {"GARCH", "AutoGARCH", "EWMA"}
+    assert set(tc.variance_forecasters) == {
+        "GARCH",
+        "GJRGARCH",
+        "TARCH",
+        "EGARCH",
+        "APARCH",
+        "FIGARCH",
+        "AutoGARCH",
+        "EWMA",
+    }
     assert "GARCH" not in tc.forecasters
     result = tc.analyze(df=_returns(), h=5, freq="D", target="variance")
     assert tc.dataset.target == "variance"

@@ -999,13 +999,14 @@ class TimeCopilot:
                 Text representation of evaluation metrics for the models.
             """
             callable_models = []
+            available = self._models_for(ctx.deps.target)
             for str_model in models:
-                if str_model not in self.forecasters:
+                if str_model not in available:
                     raise ModelRetry(
                         f"Model {str_model} is not available. Available models are: "
-                        f"{', '.join(self.forecasters.keys())}"
+                        f"{', '.join(available.keys())}"
                     )
-                callable_models.append(self.forecasters[str_model])
+                callable_models.append(available[str_model])
             forecaster = TimeCopilotForecaster(models=callable_models)
             fcst_cv = forecaster.cross_validation(
                 df=ctx.deps.df,
@@ -1037,7 +1038,13 @@ class TimeCopilot:
             Returns:
                 Text representation of the generated forecast.
             """
-            callable_model = self.forecasters[model]
+            available = self._models_for(ctx.deps.target)
+            if model not in available:
+                raise ModelRetry(
+                    f"Model {model} is not available. Available models are: "
+                    f"{', '.join(available.keys())}"
+                )
+            callable_model = available[model]
             forecaster = TimeCopilotForecaster(models=[callable_model])
             fcst_df = forecaster.forecast(
                 df=ctx.deps.df,
@@ -1060,6 +1067,10 @@ class TimeCopilot:
                 model: The model to use for anomaly detection
                 level: Confidence level for anomaly detection (default: 95)
             """
+            if ctx.deps.target == "variance":
+                raise ModelRetry(
+                    "Anomaly detection is not available for the variance target yet."
+                )
             callable_model = self.forecasters[model]
             anomalies_df = callable_model.detect_anomalies(
                 df=ctx.deps.df,

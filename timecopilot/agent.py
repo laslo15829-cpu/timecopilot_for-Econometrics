@@ -1237,13 +1237,36 @@ class TimeCopilot:
             ctx: RunContext[ExperimentDataset],
             output: ForecastAgentOutput,
         ) -> ForecastAgentOutput:
-            if not output.is_better_than_seasonal_naive:
-                baseline = "EWMA" if ctx.deps.target == "variance" else "seasonal naive"
+            eval_df = getattr(self, "eval_df", None)
+            if eval_df is None:
+                raise ModelRetry("Call cross_validation_tool before answering.")
+            scores = eval_df.drop(columns="metric").iloc[0]
+            model = output.selected_model
+            if model not in scores.index:
                 raise ModelRetry(
-                    f"The selected model is not better than the {baseline} model. "
-                    "Please try again with a different model."
-                    "The cross-validation results are: "
-                    f"{output.model_comparison}"
+                    f"{model} was not compared. Compared models: "
+                    f"{', '.join(scores.index)}."
+                )
+            fcst_df = getattr(self, "fcst_df", None)
+            if fcst_df is None or model not in fcst_df.columns:
+                raise ModelRetry(f"Call forecast_tool with model={model!r} first.")
+            variance = ctx.deps.target == "variance"
+            baseline = "EWMA" if variance else "SeasonalNaive"
+            metric = "QLIKE" if variance else "MASE"
+            # computed from the scores, never taken from the LLM
+            output.is_better_than_seasonal_naive = bool(
+                scores[model] < scores[baseline]
+            )
+            last_try = ctx.retry >= ctx.max_retries  # then accept, honestly flagged
+            if model != scores.idxmin() and not last_try:
+                raise ModelRetry(
+                    f"Select the lowest {metric}: {scores.idxmin()} "
+                    f"({scores.min():.4f}), not {model} ({scores[model]:.4f})."
+                )
+            if not output.is_better_than_seasonal_naive and not last_try:
+                raise ModelRetry(
+                    f"{model} ({scores[model]:.4f}) does not beat the {baseline} "
+                    f"baseline ({scores[baseline]:.4f}). Try other models."
                 )
             return output
 

@@ -43,7 +43,7 @@ H = 7
 FREQ = "D"
 SEASONALITY = 7
 CV_MODELS = ["SeasonalNaive", "HistoricAverage"]
-SELECTED_MODEL = "SeasonalNaive"
+SELECTED_MODEL = "HistoricAverage"  # lowest MASE on these series
 FEATURES = ["acf_features", "unitroot_kpss"]
 
 FINAL_OUTPUT = {
@@ -257,7 +257,7 @@ def test_analyze_calls_the_four_tools_in_order():
 def test_analyze_returns_the_expected_dataframes():
     tc, _, df, result = _run()
 
-    expected_fcst = TimeCopilotForecaster(models=[SeasonalNaive()]).forecast(
+    expected_fcst = TimeCopilotForecaster(models=[HistoricAverage()]).forecast(
         df=df, h=H, freq=FREQ
     )
     pd.testing.assert_frame_equal(
@@ -303,10 +303,20 @@ def test_tool_outputs_keep_their_text_format():
     )
 
 
-def test_validator_retries_when_seasonal_naive_is_not_beaten():
-    worse = {**FINAL_OUTPUT, "is_better_than_seasonal_naive": False}
+def test_validator_retries_when_the_choice_is_not_the_best():
+    # The validator checks the choice against the scores (PR 6, level 3):
+    # SeasonalNaive has a higher MASE and was not forecast, so the first
+    # answer is rejected and the LLM is asked a second time.
+    worse = {**FINAL_OUTPUT, "selected_model": "SeasonalNaive"}
     _, script, _, result = _run(outputs=[worse, FINAL_OUTPUT], retries=3)
-    # The first answer is rejected by the validator, so the LLM is asked
-    # for a final answer a second time.
     assert script.final_calls == 2
+    assert result.output.selected_model == "HistoricAverage"
+    assert result.output.is_better_than_seasonal_naive is True
+
+
+def test_validator_computes_the_baseline_flag():
+    # The LLM claims its model loses to SeasonalNaive: the code recomputes it.
+    claim = {**FINAL_OUTPUT, "is_better_than_seasonal_naive": False}
+    _, script, _, result = _run(outputs=[claim])
+    assert script.final_calls == 1
     assert result.output.is_better_than_seasonal_naive is True

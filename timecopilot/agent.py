@@ -92,11 +92,14 @@ forecasts their conditional variance. This overrides the system prompt:
   better), not MASE.
 - is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
 - Skip detect_anomalies_tool: it is not available for this target.
+- cross_validation_tool compares one-day-ahead forecasts over the last 250
+  days and returns Diebold-Mariano p-values and the Model Confidence Set.
 - Select the model with the lowest QLIKE. tsfeatures_analysis,
   model_comparison and risk_analysis are replaced by factual text computed
   from the numbers: do not interpret, a short placeholder is enough there.
 - reason_for_selection: one or two short sentences that cite the QLIKE values
-  of the selected model and of EWMA. No other interpretation.
+  of the selected model and of EWMA, and whether the Diebold-Mariano test
+  finds the gap significant (p-value < 0.05). No other interpretation.
 - model_details, forecast_analysis and anomaly_analysis: one short factual
   sentence each. No speculation about causes or market regimes.
 """

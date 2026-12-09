@@ -68,7 +68,10 @@ def test_analyze_with_variance_target():
         "GARCH-ES-99",
     ]
     assert result.fitted_params
-    assert result.output.model_comparison.startswith("QLIKE (lower is better):")
+    assert result.output.model_comparison.startswith("QLIKE of 250 one-day-ahead")
+    assert "Model Confidence Set" in result.output.model_comparison
+    assert "Model Confidence Set" in calls["returns"]["cross_validation_tool"]
+    assert len(result.cv_df) == 250
     assert result.output.risk_analysis.startswith("Fitted parameters:")
     assert "Forecast target: VARIANCE" in calls["prompt"]
     assert "EWMA:" in calls["returns"]["cross_validation_tool"]

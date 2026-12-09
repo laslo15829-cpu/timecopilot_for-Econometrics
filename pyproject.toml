@@ -67,6 +67,7 @@ dependencies = [
   "black>=25.9.0",
   "catboost>=1.2.10",
   "datasets>=4.1.1",
+  "dieboldmariano>=1.1.0",
   "fire",
   "foundationforecast>=0.1.25",
   "fsspec>=2025.9.0",

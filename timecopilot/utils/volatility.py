@@ -146,3 +146,134 @@ def factual_text(result) -> dict[str, str]:
         "model_comparison": comparison,
         "risk_analysis": risk,
     }
+
+
+def qlike_pointwise(y, variance) -> np.ndarray:
+    """QLIKE loss at each date, the same formula as experiment_handler.qlike."""
+    variance = np.asarray(variance, dtype=float)
+    return np.log(variance) + np.asarray(y, dtype=float) ** 2 / variance
+
+
+def _arch_spec(model) -> dict:
+    """arch_model arguments of a GARCH, or of the specification AutoGARCH chose."""
+    if hasattr(model, "selected_"):
+        vol, p, q, dist = model.selected_
+        return {
+            "mean": model.mean,
+            "vol": "EGARCH" if vol == "EGARCH" else "GARCH",
+            "p": p,
+            "o": 1 if vol == "GJR" else 0,
+            "q": q,
+            "dist": dist,
+        }
+    return {
+        "mean": model.mean,
+        "lags": model.lags,
+        "vol": model.vol,
+        "p": model.p,
+        "o": model.o,
+        "q": model.q,
+        "power": model.power,
+        "dist": model.dist,
+    }
+
+
+def one_step_forecasts(model, y, n_test: int) -> np.ndarray:
+    """One-day-ahead variance forecasts of the last n_test returns.
+
+    The model is estimated once on y[:-n_test]. Its parameters then stay fixed
+    while the variance filter runs over the test period, using the observed
+    returns (arch: forecast with start=).
+    """
+    from arch import arch_model
+
+    y = np.asarray(y, dtype=float)
+    split = len(y) - n_test
+    if hasattr(model, "lam"):  # EWMA: the recursion itself, nothing to estimate
+        sigma2 = np.var(y[:30], ddof=1)
+        out = np.empty(n_test)
+        for t, r in enumerate(y[:-1]):
+            sigma2 = model.lam * sigma2 + (1 - model.lam) * r**2
+            if t + 1 >= split:
+                out[t + 1 - split] = sigma2
+        return out
+    model._forecast_variance(y[:split], 1)  # estimation part only
+    params = [v for k, v in model._last_params.items() if k != "egarch"]
+    fixed = arch_model(y, rescale=False, **_arch_spec(model)).fix(params)
+    fcst = fixed.forecast(start=split - 1, horizon=1, reindex=False)
+    return fcst.variance.to_numpy()[:-1, 0]  # the last row is beyond the data
+
+
+def one_step_cv(df, models, n_test: int) -> pd.DataFrame:
+    """unique_id, ds, cutoff, y and one column per model, for the last n_test days."""
+    frames = []
+    for _, series in df.groupby("unique_id", sort=False):
+        y = series["y"].to_numpy(dtype=float)
+        out = series.iloc[-n_test:][["unique_id", "ds"]].copy()
+        out["cutoff"] = series["ds"].iloc[-n_test - 1 : -1].to_numpy()
+        out["y"] = y[-n_test:]
+        for model in models:
+            out[model.alias] = one_step_forecasts(model, y, n_test)
+        frames.append(out)
+    return pd.concat(frames, ignore_index=True)
+
+
+def mcs_summary(cv_df, models, size: float = 0.10) -> str:
+    """Hansen's Model Confidence Set (arch.bootstrap.MCS) on the QLIKE losses."""
+    from arch.bootstrap import MCS
+
+    losses = pd.DataFrame({m: qlike_pointwise(cv_df["y"], cv_df[m]) for m in models})
+    # Models with identical forecasts (AutoGARCH choosing the GARCH(1,1)) have a
+    # zero loss difference, which MCS cannot handle: test one of each group.
+    same = {
+        m: next(k for k in models if np.allclose(losses[k], losses[m])) for m in models
+    }
+    unique = list(dict.fromkeys(same.values()))
+    if len(unique) == 1:
+        pvalue = pd.Series(1.0, index=unique)
+    else:
+        mcs = MCS(losses[unique], size=size, seed=0)
+        mcs.compute()
+        pvalue = mcs.pvalues["Pvalue"]
+    pvalues = {m: float(pvalue[same[m]]) for m in models}
+    included = [m for m in models if pvalues[m] >= size]
+    text = ", ".join(f"{m} p={p:.3f}" for m, p in sorted(pvalues.items()))
+    return (
+        f"Model Confidence Set at {1 - size:.0%}: {', '.join(included)}. "
+        f"MCS p-values: {text}"
+    )
+
+
+def dm_summary(cv_df, eval_df, models, h: int = 1) -> str:
+    """Diebold-Mariano tests (dieboldmariano package, Harvey correction) of the
+    best model against the runner-up and against EWMA, on the QLIKE loss."""
+    from dieboldmariano import ZeroVarianceException, dm_test
+
+    def qlike_loss(y, variance):
+        return np.log(variance) + y**2 / variance
+
+    scores = {m: float(eval_df[m].iloc[0]) for m in models}
+    ranked = sorted(scores, key=scores.get)
+    best = ranked[0]
+    y = cv_df["y"].tolist()
+    same = [m for m in ranked[1:] if np.allclose(cv_df[m], cv_df[best])]
+    lines = [f"{m} gives the same forecasts as {best}" for m in same]
+    different = [m for m in ranked[1:] if m not in same]
+    for other in dict.fromkeys(different[:1] + ["EWMA"]):
+        if other == best or other in same or other not in scores:
+            continue
+        try:
+            stat, p = dm_test(
+                y,
+                cv_df[best].tolist(),
+                cv_df[other].tolist(),
+                loss=qlike_loss,
+                h=h,
+                variance_estimator="bartlett",
+            )
+        except ZeroVarianceException:
+            stat, p = 0.0, 1.0
+        lines.append(
+            f"Diebold-Mariano {best} vs {other}: stat={stat:.2f}, p-value={p:.3f}"
+        )
+    return "\n".join(lines)

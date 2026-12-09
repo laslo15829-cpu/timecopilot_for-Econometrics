@@ -1338,6 +1338,15 @@ wheels = [
 ]
 
 [[package]]
+name = "dieboldmariano"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/eb/5f2a15a611d59ea72023a0ad1788f842177125235c2932cbb44636f74ac6/dieboldmariano-1.1.0.tar.gz", hash = "sha256:7afe22da3440dbaa3d6d8f5d0785ad92ccd256d87aba2b214485c0fb8856da22", size = 5808, upload-time = "2025-01-09T17:32:33.436Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9f/e9/85a1d3d95ac9124ab3fc15763031a2f9079affe6483896270988d87fc1a0/dieboldmariano-1.1.0-py3-none-any.whl", hash = "sha256:5000b8bfabfcb3ca9aebdfd74b6c9814ce5e00650356323b0939cdf6f7cd4d7e", size = 6751, upload-time = "2025-01-09T17:32:30.236Z" },
+]
+
+[[package]]
 name = "dill"
 version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -7632,6 +7641,7 @@ dependencies = [
     { name = "black" },
     { name = "catboost" },
     { name = "datasets" },
+    { name = "dieboldmariano" },
     { name = "fire" },
     { name = "foundationforecast" },
     { name = "fsspec" },
@@ -7721,6 +7731,7 @@ requires-dist = [
     { name = "catboost", specifier = ">=1.2.10" },
     { name = "dask", marker = "extra == 'distributed'", specifier = "<=2024.12.1" },
     { name = "datasets", specifier = ">=4.1.1" },
+    { name = "dieboldmariano", specifier = ">=1.1.0" },
     { name = "fire" },
     { name = "foundationforecast", specifier = ">=0.1.25" },
     { name = "foundationforecast", extras = ["ci-proto"], marker = "extra == 'ci-proto'", specifier = ">=0.1.25" },

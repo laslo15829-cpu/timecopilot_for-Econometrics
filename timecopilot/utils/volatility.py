@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+from arch.univariate import Normal, SkewStudent, StudentsT
 
 
 def looks_like_prices(y) -> bool:
@@ -25,3 +26,61 @@ def price_warning(df: pd.DataFrame) -> str:
         f"Series {', '.join(ids)} look like prices, not returns. The variance "
         "models expect returns, e.g. 100 * diff(log(price)). Tell the user."
     )
+
+
+def _innovation_law(params: dict | None):
+    """The arch distribution of the fitted model, and its parameters."""
+    params = params or {}
+    if "eta" in params and "lambda" in params:
+        return SkewStudent(), [params["eta"], params["lambda"]]
+    if "nu" in params:
+        return StudentsT(), [params["nu"]]
+    return Normal(), []
+
+
+def add_risk_columns(fcst_df, model, params_by_id, alpha=0.01):
+    """Add sigma, VaR and ES columns (positive losses, zero-mean returns)."""
+    out = fcst_df.copy()
+    pct = round(100 * (1 - alpha))
+    q, es = {}, {}
+    for uid in out["unique_id"].unique():
+        dist, p = _innovation_law(params_by_id.get(uid))
+        q[uid] = float(dist.ppf(alpha, p))
+        es[uid] = float(dist.partial_moment(1, q[uid], p)) / alpha
+    sigma = np.sqrt(out[model])
+    out[f"{model}-sigma"] = sigma
+    out[f"{model}-VaR-{pct}"] = -out["unique_id"].map(q) * sigma
+    out[f"{model}-ES-{pct}"] = -out["unique_id"].map(es) * sigma
+    return out
+
+
+def persistence(params: dict) -> float:
+    """alpha + beta + gamma / 2 of a GARCH or GJR; beta alone for an EGARCH."""
+
+    def total(prefix):
+        return sum(v for k, v in params.items() if k.startswith(prefix))
+
+    if params.get("egarch"):
+        return total("beta")
+    return total("alpha") + total("beta") + total("gamma") / 2
+
+
+def half_life(p: float) -> float:
+    """Number of periods for a variance shock to lose half its effect."""
+    return float(np.log(0.5) / np.log(p)) if 0 < p < 1 else float("inf")
+
+
+def describe_params(params_by_id: dict) -> str:
+    """One line per series: parameters, persistence and half-life."""
+    lines = []
+    for uid, p in params_by_id.items():
+        if not p:
+            lines.append(f"{uid}: fallback to the sample variance (no fit)")
+            continue
+        pers = persistence(p)
+        values = ", ".join(f"{k}={v:.4f}" for k, v in p.items())
+        lines.append(
+            f"{uid}: {values}; persistence={pers:.4f}; "
+            f"half-life={half_life(pers):.1f} periods"
+        )
+    return "Fitted parameters:\n" + "\n".join(lines)

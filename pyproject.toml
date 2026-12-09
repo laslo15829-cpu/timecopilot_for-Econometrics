@@ -103,6 +103,7 @@ dependencies = [
   "transformers>=4.48,<6 ; python_full_version >= '3.13'",
   "tsfeatures>=0.4.5",
   "utilsforecast[plotting]>=0.2.15",
+  "vartests>=0.4.1",
   "xgboost>=3.2.0",
 ]
 description = "The GenAI Forecasting Agent · LLMs × Time Series Foundation Models"

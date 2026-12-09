@@ -55,12 +55,14 @@ from .models.stats import (
 from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
 from .utils.volatility import (
     add_risk_columns,
+    backtest_summary,
     describe_params,
     dm_summary,
     factual_text,
     mcs_summary,
     one_step_cv,
     price_warning,
+    var_backtest,
     variance_diagnostics,
 )
 
@@ -92,18 +94,20 @@ forecasts their conditional variance. This overrides the system prompt:
 - The baseline is EWMA (not SeasonalNaive) and the metric is QLIKE (lower is
   better), not MASE.
 - is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
-- Skip detect_anomalies_tool: it is not available for this target.
+- Start with variance_diagnostics_tool instead of tsfeatures_tool.
 - cross_validation_tool compares one-day-ahead forecasts over the last 250
   days and returns Diebold-Mariano p-values and the Model Confidence Set.
-- Start with variance_diagnostics_tool instead of tsfeatures_tool.
-- Select the model with the lowest QLIKE. tsfeatures_analysis,
-  model_comparison and risk_analysis are replaced by factual text computed
-  from the numbers: do not interpret, a short placeholder is enough there.
+- Select the model with the lowest QLIKE.
+- detect_anomalies_tool runs a VaR backtest of the selected model
+  (one-day-ahead forecasts over the last 250 days). Call it with level=99.
+- tsfeatures_analysis, model_comparison, risk_analysis and anomaly_analysis
+  are replaced by factual text computed from the numbers: do not interpret,
+  a short placeholder is enough there.
 - reason_for_selection: one or two short sentences that cite the QLIKE values
   of the selected model and of EWMA, and whether the Diebold-Mariano test
   finds the gap significant (p-value < 0.05). No other interpretation.
-- model_details, forecast_analysis and anomaly_analysis: one short factual
-  sentence each. No speculation about causes or market regimes.
+- model_details and forecast_analysis: one short factual sentence each. No
+  speculation about causes or market regimes.
 """
 
 TSFEATURES: dict[str, Callable] = {
@@ -1169,9 +1173,20 @@ class TimeCopilot:
                 level: Confidence level for anomaly detection (default: 95)
             """
             if ctx.deps.target == "variance":
-                raise ModelRetry(
-                    "Anomaly detection is not available for the variance target yet."
+                if model not in self.variance_forecasters:
+                    raise ModelRetry(
+                        f"Model {model} is not available. Available models are: "
+                        f"{', '.join(self.variance_forecasters)}"
+                    )
+                shortest = int(ctx.deps.df.groupby("unique_id").size().min())
+                n_test = min(250, shortest - 250)
+                if n_test < 50:
+                    return "Series too short for a VaR backtest (need 300 days)."
+                alpha = 1 - level / 100
+                self.anomalies_df = var_backtest(
+                    ctx.deps.df, self.variance_forecasters[model], n_test, alpha
                 )
+                return backtest_summary(self.anomalies_df, model, alpha)
             callable_model = self.forecasters[model]
             anomalies_df = callable_model.detect_anomalies(
                 df=ctx.deps.df,

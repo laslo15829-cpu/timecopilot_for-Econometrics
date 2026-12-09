@@ -6,6 +6,7 @@ from arch.univariate import StudentsT, ZeroMean
 from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
 from timecopilot.utils.volatility import (
     add_risk_columns,
+    christoffersen,
     dm_summary,
     factual_text,
     half_life,
@@ -150,3 +151,11 @@ def test_arch_lm_separates_garch_from_noise():
     assert variance_diagnostics(_returns())["arch_lm"] < 0.01
     noise = np.random.default_rng(1).normal(size=1500)
     assert variance_diagnostics(noise)["arch_lm"] > 0.05
+
+
+def test_christoffersen():
+    hits = np.zeros(250, dtype=bool)
+    hits[[20, 90, 160]] = True  # 3 exceedances, about the 2.5 expected at 1%
+    assert christoffersen(hits)[1] > 0.05
+    hits[100:110] = True  # 13 exceedances, ten in a row
+    assert christoffersen(hits)[1] < 0.01

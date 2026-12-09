@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from arch.univariate import Normal, SkewStudent, StudentsT
 from scipy import stats
+from scipy.special import xlogy
 
 
 def looks_like_prices(y) -> bool:
@@ -105,8 +106,9 @@ def volatility_report(result) -> str:
     lines += [
         "## Limits",
         "Returns are assumed to have zero mean. The VaR is parametric, from the "
-        "fitted innovation law; in the backtest, the law is the one fitted on "
-        "the last window.",
+        "fitted innovation law. In the model comparison and the backtest, the "
+        "parameters are estimated once on the data before the last 250 days, "
+        "then kept fixed.",
     ]
     return "\n".join(lines)
 
@@ -153,10 +155,19 @@ def factual_text(result) -> dict[str, str]:
                     f"{var_col}={row[var_col]:.4f}, {es_col}={row[es_col]:.4f}"
                 )
         risk = "\n".join(lines)
+    anomalies = "No VaR backtest."
+    bt = getattr(result, "anomalies_df", None)
+    if bt is not None:
+        hit_col = next(c for c in bt.columns if c.endswith("-anomaly"))
+        model = hit_col.removesuffix("-anomaly")
+        var_col = next(c for c in bt.columns if c.startswith(f"{model}-VaR-"))
+        alpha = 1 - int(var_col.rsplit("-", 1)[1]) / 100
+        anomalies = backtest_summary(bt, model, alpha)
     return {
         "tsfeatures_analysis": features,
         "model_comparison": comparison,
         "risk_analysis": risk,
+        "anomaly_analysis": anomalies,
     }
 
 
@@ -305,3 +316,84 @@ def variance_diagnostics(y, lags: int = 10) -> dict[str, float]:
         "kpss": float(KPSS(y).pvalue),
         "jarque_bera": float(stats.jarque_bera(y).pvalue),
     }
+
+
+def christoffersen(hits) -> tuple[float, float]:
+    """Christoffersen test: are VaR exceedances independent over time?"""
+    h = np.asarray(hits, dtype=int)
+    prev, cur = h[:-1], h[1:]
+    n00 = int(((prev == 0) & (cur == 0)).sum())
+    n01 = int(((prev == 0) & (cur == 1)).sum())
+    n10 = int(((prev == 1) & (cur == 0)).sum())
+    n11 = int(((prev == 1) & (cur == 1)).sum())
+    pi0 = n01 / max(n00 + n01, 1)
+    pi1 = n11 / max(n10 + n11, 1)
+    pi = (n01 + n11) / max(len(cur), 1)
+    ll_indep = xlogy(n00 + n10, 1 - pi) + xlogy(n01 + n11, pi)
+    ll_markov = (
+        xlogy(n00, 1 - pi0) + xlogy(n01, pi0) + xlogy(n10, 1 - pi1) + xlogy(n11, pi1)
+    )
+    lr = -2 * (ll_indep - ll_markov)
+    return float(lr), float(stats.chi2.sf(lr, 1))
+
+
+def var_backtest(df, model, n_test: int = 250, alpha: float = 0.01) -> pd.DataFrame:
+    """One-day-ahead VaR over the last n_test days, and the exceedances.
+
+    Same forecasts as the model comparison: parameters estimated once on the
+    data before the test period, then kept fixed.
+    """
+    frames, params = [], {}
+    for uid, series in df.groupby("unique_id", sort=False):
+        y = series["y"].to_numpy(dtype=float)
+        out = series.iloc[-n_test:][["unique_id", "ds", "y"]].copy()
+        out[model.alias] = one_step_forecasts(model, y, n_test)
+        params[uid] = {} if hasattr(model, "lam") else dict(model._last_params)
+        frames.append(out)
+    bt = pd.concat(frames, ignore_index=True)
+    bt = add_risk_columns(bt, model.alias, params, alpha)
+    pct = round(100 * (1 - alpha))
+    bt[f"{model.alias}-anomaly"] = bt["y"] < -bt[f"{model.alias}-VaR-{pct}"]
+    return bt
+
+
+def backtest_summary(bt_df, model: str, alpha: float) -> str:
+    """Exceedance count, Kupiec and Christoffersen p-values per series."""
+    from vartests import kupiec_test
+
+    lines = [f"VaR {100 * (1 - alpha):.0f}% backtest of {model}, one day ahead:"]
+    for uid, s in bt_df.groupby("unique_id", sort=False):
+        hits = s[f"{model}-anomaly"].to_numpy()
+        p_uc = kupiec_test(hits, risk_conf_level=1 - alpha)["p-value"]
+        _, p_ind = christoffersen(hits)
+        lines.append(
+            f"{uid}: {int(hits.sum())} exceedances out of {len(hits)} days "
+            f"(expected {alpha * len(hits):.1f}); Kupiec p={p_uc:.3f}; "
+            f"Christoffersen p={p_ind:.3f}"
+        )
+    return "\n".join(lines)
+
+
+def plot_volatility(df, fcst_df, model, backtest_df=None, unique_id=None, last=250):
+    """Returns as grey bars, the +/-2 sigma forecast band and the backtest VaR."""
+    import matplotlib.pyplot as plt
+
+    uid = unique_id if unique_id is not None else df["unique_id"].iloc[0]
+    hist = df[df["unique_id"] == uid].tail(last)
+    fc = fcst_df[fcst_df["unique_id"] == uid]
+    sigma = np.sqrt(fc[model])
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.bar(hist["ds"], hist["y"], color="0.75", width=1.0, label="returns")
+    ax.fill_between(fc["ds"], -2 * sigma, 2 * sigma, color="C3", alpha=0.2)
+    ax.plot(fc["ds"], 2 * sigma, color="C3", label="forecast ±2σ")
+    ax.plot(fc["ds"], -2 * sigma, color="C3")
+    if backtest_df is not None:
+        bt = backtest_df[backtest_df["unique_id"] == uid]
+        var_col = next(c for c in bt.columns if c.startswith(f"{model}-VaR-"))
+        ax.plot(bt["ds"], -bt[var_col], color="k", lw=0.8, label=f"backtest {var_col}")
+        hits = bt[bt[f"{model}-anomaly"]]
+        ax.scatter(hits["ds"], hits["y"], color="C3", zorder=3, label="exceedances")
+    ax.axhline(0, color="k", lw=0.5)
+    ax.set_title(f"{uid}: {model} volatility")
+    ax.legend(loc="upper left")
+    return fig

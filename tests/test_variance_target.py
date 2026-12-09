@@ -13,8 +13,10 @@ sys.path.insert(0, str(Path(__file__).parent / "models"))
 from test_garch import _returns  # noqa: E402
 
 SCRIPT = [
+    ("variance_diagnostics_tool", {}),
     ("cross_validation_tool", {"models": ["GARCH", "EWMA"]}),
     ("forecast_tool", {"model": "GARCH"}),
+    ("detect_anomalies_tool", {"model": "GARCH", "level": 99}),
 ]
 FINAL_OUTPUT = {
     "tsfeatures_analysis": "-",
@@ -73,6 +75,10 @@ def test_analyze_with_variance_target():
     assert "Model Confidence Set" in calls["returns"]["cross_validation_tool"]
     assert len(result.cv_df) == 250
     assert result.output.risk_analysis.startswith("Fitted parameters:")
+    assert "arch_lm=" in result.output.tsfeatures_analysis
+    assert result.output.anomaly_analysis.startswith("VaR 99% backtest of GARCH")
+    assert "Kupiec p=" in result.output.anomaly_analysis
+    assert len(result.anomalies_df) == 250
     assert "Forecast target: VARIANCE" in calls["prompt"]
     assert "EWMA:" in calls["returns"]["cross_validation_tool"]
 

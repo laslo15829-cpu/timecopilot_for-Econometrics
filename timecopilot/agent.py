@@ -74,6 +74,16 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     EWMA(),
 ]
 
+VARIANCE_INSTRUCTIONS = """
+Forecast target: VARIANCE. The column y holds returns, and every model
+forecasts their conditional variance. This overrides the system prompt:
+- Only these models are available: {models}.
+- The baseline is EWMA (not SeasonalNaive) and the metric is QLIKE (lower is
+  better), not MASE.
+- is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
+- Skip detect_anomalies_tool: it is not available for this target.
+"""
+
 TSFEATURES: dict[str, Callable] = {
     "acf_features": acf_features,
     "arch_stat": arch_stat,

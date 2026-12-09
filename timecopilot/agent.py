@@ -53,7 +53,12 @@ from .models.stats import (
     ZeroModel,
 )
 from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
-from .utils.volatility import add_risk_columns, describe_params, price_warning
+from .utils.volatility import (
+    add_risk_columns,
+    describe_params,
+    factual_text,
+    price_warning,
+)
 
 DEFAULT_MODELS: list[Forecaster] = [
     ADIDA(),
@@ -84,8 +89,9 @@ forecasts their conditional variance. This overrides the system prompt:
   better), not MASE.
 - is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
 - Skip detect_anomalies_tool: it is not available for this target.
-- Fill risk_analysis: explain the fitted parameters, the persistence and the
-  half-life of a shock, sigma, and the 99% VaR and ES returned by forecast_tool.
+- Select the model with the lowest QLIKE. tsfeatures_analysis,
+  model_comparison and risk_analysis are replaced by factual text computed
+  from the numbers: do not interpret, a short placeholder is enough there.
 """
 
 TSFEATURES: dict[str, Callable] = {
@@ -1354,6 +1360,9 @@ class TimeCopilot:
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
         result.fitted_params = getattr(self, "fitted_params", None)
+        if self.dataset.target == "variance":
+            for field, text in factual_text(result).items():
+                setattr(result.output, field, text)
         return result
 
     def forecast(
@@ -1607,6 +1616,9 @@ class AsyncTimeCopilot(TimeCopilot):
         result.features_df = getattr(self, "features_df", None)
         result.anomalies_df = getattr(self, "anomalies_df", None)
         result.fitted_params = getattr(self, "fitted_params", None)
+        if self.dataset.target == "variance":
+            for field, text in factual_text(result).items():
+                setattr(result.output, field, text)
         return result
 
     async def forecast(

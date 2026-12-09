@@ -110,3 +110,41 @@ def volatility_report(result) -> str:
         "the last window.",
     ]
     return "\n".join(lines)
+
+
+def factual_text(result) -> dict[str, str]:
+    """Factual text for the variance target, built only from the numbers.
+
+    Replaces the LLM's free text in tsfeatures_analysis, model_comparison and
+    risk_analysis, so that these fields never contain an interpretation.
+    """
+    features = "No time series features computed."
+    if result.features_df is not None and not result.features_df.empty:
+        features = "\n".join(
+            f"{uid}: " + ", ".join(f"{k}={v:.4g}" for k, v in row.items())
+            for uid, row in result.features_df.iterrows()
+        )
+    comparison = "No cross-validation."
+    if result.eval_df is not None:
+        scores = result.eval_df.drop(columns="metric").iloc[0].sort_values()
+        values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
+        comparison = f"QLIKE (lower is better): {values}. Lowest: {scores.index[0]}."
+    risk = "No forecast."
+    fcst, params = result.fcst_df, result.fitted_params
+    if fcst is not None and params is not None:
+        model = result.output.selected_model
+        var_col = next(c for c in fcst.columns if c.startswith(f"{model}-VaR-"))
+        es_col = next(c for c in fcst.columns if c.startswith(f"{model}-ES-"))
+        lines = [describe_params(params)]
+        for uid, g in fcst.groupby("unique_id", sort=False):
+            for _, row in g.iloc[[0, -1]].iterrows():
+                lines.append(
+                    f"{uid} {row['ds']:%Y-%m-%d}: sigma={row[f'{model}-sigma']:.4f}, "
+                    f"{var_col}={row[var_col]:.4f}, {es_col}={row[es_col]:.4f}"
+                )
+        risk = "\n".join(lines)
+    return {
+        "tsfeatures_analysis": features,
+        "model_comparison": comparison,
+        "risk_analysis": risk,
+    }

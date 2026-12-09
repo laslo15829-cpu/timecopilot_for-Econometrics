@@ -6,6 +6,7 @@ from arch.univariate import StudentsT, ZeroMean
 from timecopilot.models.stats import EWMA, GARCH
 from timecopilot.utils.volatility import (
     add_risk_columns,
+    factual_text,
     half_life,
     looks_like_prices,
     persistence,
@@ -65,3 +66,29 @@ def test_fitted_params_are_kept():
     eg.forecast(df, h=5, freq="B")
     p = eg.fitted_params_["s"]
     assert p["egarch"] == 1.0 and persistence(p) == p["beta[1]"]
+
+
+def test_factual_text_has_only_numbers():
+    from types import SimpleNamespace
+
+    fcst = pd.DataFrame(
+        {
+            "unique_id": "s",
+            "ds": pd.bdate_range("2024-01-01", periods=2),
+            "M": [1.0, 1.21],
+        }
+    )
+    params = {"s": {"omega": 0.05, "alpha[1]": 0.1, "beta[1]": 0.85}}
+    result = SimpleNamespace(
+        output=SimpleNamespace(selected_model="M"),
+        features_df=None,
+        eval_df=pd.DataFrame({"metric": ["qlike"], "M": [1.2], "EWMA": [1.3]}),
+        fcst_df=add_risk_columns(fcst, "M", params, alpha=0.01),
+        fitted_params=params,
+    )
+    text = factual_text(result)
+    assert text["model_comparison"] == (
+        "QLIKE (lower is better): M=1.2000, EWMA=1.3000. Lowest: M."
+    )
+    assert "persistence=0.9500" in text["risk_analysis"]
+    assert "s 2024-01-02: sigma=1.1000, M-VaR-99=2.5590" in text["risk_analysis"]

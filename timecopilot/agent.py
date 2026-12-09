@@ -1,3 +1,4 @@
+import warnings
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -52,6 +53,7 @@ from .models.stats import (
     ZeroModel,
 )
 from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
+from .utils.volatility import price_warning
 
 DEFAULT_MODELS: list[Forecaster] = [
     ADIDA(),
@@ -1312,6 +1314,10 @@ class TimeCopilot:
             query += VARIANCE_INSTRUCTIONS.format(
                 models=", ".join(self.variance_forecasters)
             )
+            warning = price_warning(self.dataset.df)
+            if warning:
+                warnings.warn(warning, stacklevel=2)
+                query += "\n" + warning
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,
@@ -1559,6 +1565,10 @@ class AsyncTimeCopilot(TimeCopilot):
             query = (query or "complete system prompt") + VARIANCE_INSTRUCTIONS.format(
                 models=", ".join(self.variance_forecasters)
             )
+            warning = price_warning(self.dataset.df)
+            if warning:
+                warnings.warn(warning, stacklevel=2)
+                query += "\n" + warning
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,

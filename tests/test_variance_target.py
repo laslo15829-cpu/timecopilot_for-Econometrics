@@ -14,7 +14,7 @@ from test_garch import _returns  # noqa: E402
 
 SCRIPT = [
     ("variance_diagnostics_tool", {}),
-    ("cross_validation_tool", {"models": ["GARCH", "EWMA"]}),
+    ("cross_validation_tool", {"models": ["GARCH"]}),  # EWMA added by the tool
     ("forecast_tool", {"model": "GARCH"}),
     ("detect_anomalies_tool", {"model": "GARCH", "level": 99}),
 ]
@@ -82,6 +82,7 @@ def test_analyze_with_variance_target():
     assert result.output.model_comparison.startswith("QLIKE of 250 one-day-ahead")
     assert "Model Confidence Set" in result.output.model_comparison
     assert "Model Confidence Set" in calls["returns"]["cross_validation_tool"]
+    assert "EWMA" in calls["returns"]["cross_validation_tool"]
     assert len(result.cv_df) == 250
     assert result.output.risk_analysis.startswith("Fitted parameters:")
     assert "arch_lm=" in result.output.tsfeatures_analysis

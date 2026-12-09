@@ -1106,6 +1106,11 @@ class TimeCopilot:
                 )
             return output
 
+    def _models_for(self, target: str) -> dict[str, Forecaster]:
+        if target == "variance":
+            return self.variance_forecasters
+        return self.forecasters
+
     def _should_rerun_workflow(self, h: int | None, freq: str | None) -> bool:
         """Check if parameters have changed and workflow should be re-run."""
         if not self._last_forecast_params:

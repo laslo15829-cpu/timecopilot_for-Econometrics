@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
-from timecopilot.agent import TimeCopilot
+from timecopilot.agent import DEFAULT_VARIANCE_MODELS, TimeCopilot
 
 sys.path.insert(0, str(Path(__file__).parent / "models"))
 from test_garch import _returns  # noqa: E402
@@ -56,16 +56,13 @@ def _scripted_llm():
 def test_analyze_with_variance_target():
     llm, calls = _scripted_llm()
     tc = TimeCopilot(llm=FunctionModel(llm))
+    # every variance model of the zoo is a default candidate
     assert set(tc.models_by_target["variance"]) == {
-        "GARCH",
-        "GJRGARCH",
-        "TARCH",
-        "EGARCH",
-        "APARCH",
-        "FIGARCH",
-        "AutoGARCH",
-        "EWMA",
+        m.alias for m in DEFAULT_VARIANCE_MODELS
     }
+    assert {"GARCH", "StochVol", "AutoLGBMVol", "AutoNHITSVol", "ChronosVol"} <= set(
+        tc.models_by_target["variance"]
+    )
     assert "GARCH" not in tc.forecasters
     result = tc.analyze(df=_returns(), h=5, freq="D", target="variance")
     assert tc.dataset.target == "variance"

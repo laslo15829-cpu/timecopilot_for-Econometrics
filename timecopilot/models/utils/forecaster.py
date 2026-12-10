@@ -69,9 +69,11 @@ class VolatilityForecaster(Forecaster):
     """Base for the models that forecast the conditional variance of returns.
 
     `df["y"]` must already hold returns (preferably in percent). Subclasses
-    only implement `_forecast_variance(y, h)`: the estimation and forecast for
-    one series. This class handles everything they share: the target tag, the
-    loop over the series, the future dates and the fallback.
+    implement `_forecast_variance(y, h)`, the estimation and forecast for one
+    series, and set `self._last_fit` there. They may override
+    `one_step_variance` with a faster filter. This class handles everything
+    they share: the target tag, the loop over the series, the future dates,
+    the fallback and the fits per series (`fits_`).
     """
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"variance"})

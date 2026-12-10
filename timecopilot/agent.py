@@ -36,7 +36,25 @@ from tsfeatures.tsfeatures import _get_feats
 
 from .evaluation import TARGETS, get_target
 from .forecaster import Forecaster
+from .models import foundation
 from .models.adapters.sktime import SKTimeAdapter
+from .models.ml import (
+    AutoCatboostVol,
+    AutoElasticNetVol,
+    AutoLassoVol,
+    AutoLGBMVol,
+    AutoLinearRegressionVol,
+    AutoRandomForestVol,
+    AutoRidgeVol,
+    AutoXGBoostVol,
+)
+from .models.neural import (
+    AutoDeepARVol,
+    AutoNBEATSVol,
+    AutoNHITSVol,
+    AutoPatchTSTVol,
+    AutoTFTVol,
+)
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
@@ -46,17 +64,27 @@ from .models.stats import (
     FIGARCH,
     GARCH,
     GJRGARCH,
+    HARCH,
     IMAPA,
     TARCH,
     AutoARIMA,
+    AutoARIMAVol,
     AutoCES,
+    AutoCESVol,
     AutoETS,
+    AutoETSVol,
     AutoGARCH,
+    ConstantVariance,
     CrostonClassic,
     DynamicOptimizedTheta,
+    DynamicOptimizedThetaVol,
     HistoricAverage,
+    MIDASHyperbolic,
+    RiskMetrics2006,
     SeasonalNaive,
+    StochVol,
     Theta,
+    ThetaVol,
     ZeroModel,
 )
 from .utils.experiment_handler import (
@@ -81,6 +109,7 @@ DEFAULT_MODELS: list[Forecaster] = [
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
+    # arch and statsmodels
     GARCH(),
     GJRGARCH(),
     TARCH(),
@@ -88,8 +117,61 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     APARCH(),
     FIGARCH(),
     AutoGARCH(),
+    HARCH(),
+    MIDASHyperbolic(),
+    RiskMetrics2006(),
     EWMA(),
+    ConstantVariance(),
+    StochVol(),
+    # log(r**2) envelope: statistical models
+    AutoARIMAVol(),
+    AutoETSVol(),
+    AutoCESVol(),
+    ThetaVol(),
+    DynamicOptimizedThetaVol(),
+    # log(r**2) envelope: machine learning
+    AutoLGBMVol(),
+    AutoXGBoostVol(),
+    AutoCatboostVol(),
+    AutoRandomForestVol(),
+    AutoLinearRegressionVol(),
+    AutoRidgeVol(),
+    AutoLassoVol(),
+    AutoElasticNetVol(),
+    # log(r**2) envelope: neural networks
+    AutoNHITSVol(),
+    AutoNBEATSVol(),
+    AutoPatchTSTVol(),
+    AutoTFTVol(),
+    AutoDeepARVol(),
+    # log(r**2) envelope: foundation models available on this Python version
+    # (timecopilot/models/foundation/__init__.py imports each one only where
+    # its package supports the running Python, e.g. Sundial below 3.13)
+    *(
+        getattr(foundation, name)()
+        for name in (
+            "ChronosVol",
+            "TimesFMVol",
+            "MoiraiVol",
+            "TiRexVol",
+            "TotoVol",
+            "SundialVol",
+            "FlowStateVol",
+            "PatchTSTFMVol",
+            "TimestralVol",
+            "TabbyVol",
+            "TafsutVol",
+            "T0Vol",
+            "KumoVol",
+            "SimonsVol",
+            "CIProtoVol",
+            "TimeH2OVol",
+        )
+        if hasattr(foundation, name)
+    ),
 ]
+"""Every variance model of the zoo that runs on this Python version: the
+comparison chooses among them."""
 
 TSFEATURES: dict[str, Callable] = {
     "acf_features": acf_features,

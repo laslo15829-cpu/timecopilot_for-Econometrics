@@ -12,11 +12,22 @@ from .measures import check_no_nan
 
 BASELINE = "SeasonalNaive"
 METRIC = "MASE"
+INSTRUCTIONS = ""
+"""What the LLM is told on top of the system prompt ("" : nothing)."""
+QUERY_NOTE = ""
+"""Added to the tables given to the question agent ("" : nothing)."""
 
 
 def check_input(df: pd.DataFrame) -> str:
     """No check for the mean target."""
     return ""
+
+
+def history(dataset) -> pd.DataFrame:
+    """The series without the last h values, which the cross-validation
+    forecasts: the features use only this part."""
+    df = dataset.df
+    return df[df.groupby("unique_id").cumcount(ascending=False) >= dataset.h]
 
 
 def score(forecast_df, train_df, models, seasonality) -> pd.DataFrame:
@@ -98,3 +109,29 @@ def factual_text(result) -> dict[str, str]:
             if c.endswith("-anomaly")
         )
     return out
+
+
+def report(result) -> str:
+    """Markdown report of a mean analysis, from the numbers only (no LLM text)."""
+    out = result.output
+    lines = [f"# Forecast report: {out.selected_model}", ""]
+    lines += ["## Data", out.tsfeatures_analysis, ""]
+    lines += [f"## Model comparison ({METRIC}, lower is better)"]
+    if result.eval_df is not None:
+        lines += ["```", result.eval_df.to_string(index=False), "```"]
+    lines += [out.model_comparison, ""]
+    lines += ["## Selected model", out.reason_for_selection, ""]
+    lines += ["## Forecast"]
+    if result.fcst_df is not None:
+        lines += ["```", result.fcst_df.to_string(index=False), "```"]
+    lines += ["", "## Anomalies", out.anomaly_analysis]
+    return "\n".join(lines)
+
+
+def plot(df, fcst_df, models, anomalies_df=None):
+    """The series and the forecasts of `models` (TimeCopilot's own plot)."""
+    from ..models.utils.forecaster import Forecaster
+
+    return Forecaster.plot(
+        df=df, forecasts_df=fcst_df, models=models, engine="matplotlib", max_ids=5
+    )

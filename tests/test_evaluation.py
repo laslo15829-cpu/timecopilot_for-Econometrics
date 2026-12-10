@@ -3,6 +3,7 @@ import pandas as pd
 from arch.univariate import GARCH as GARCHVol
 from arch.univariate import StudentsT, ZeroMean
 
+from timecopilot.evaluation import target_from_text
 from timecopilot.evaluation.measures import (
     add_risk_columns,
     christoffersen,
@@ -186,3 +187,79 @@ def test_target_priority():
     assert finalize("variance", "mean") == "mean"  # explicit wins
     assert finalize("volatility", None) == "mean"  # nonsense ignored
     assert finalize(None, None) == "mean"  # default
+
+
+def test_target_from_text():
+    assert target_from_text("Forecast the volatility of the CAC 40.") == "variance"
+    assert target_from_text("What is the conditional variance?") == "variance"
+    assert target_from_text("Give me the 99% VaR") == "variance"
+    assert target_from_text("Fit a GARCH and the expected shortfall") == "variance"
+    assert target_from_text("Fit a VAR on these series") is None  # VAR, not VaR
+    assert target_from_text("Forecast sales for 12 months") is None
+    assert target_from_text(None) is None
+
+
+def test_target_keywords_beat_the_llm():
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2024-01-01", periods=300), "y": 0.0}
+    )
+
+    def finalize(llm_target, explicit, query):
+        params = DatasetParams(freq="B", h=5, seasonality=5, target=llm_target)
+        return ExperimentDatasetParser._finalize_params(
+            params, df, explicit, query
+        ).target
+
+    assert finalize("mean", None, "Forecast the volatility") == "variance"
+    assert finalize("mean", "mean", "Forecast the volatility") == "mean"  # explicit
+    assert finalize(" Variance ", None, "How risky is it?") == "variance"  # LLM
+    assert finalize(None, None, "Forecast sales") == "mean"
+
+
+def _dataset(n, target="variance"):
+    from timecopilot.utils.experiment_handler import ExperimentDataset
+
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=n)}
+    ).assign(y=_returns(n))
+    return ExperimentDataset(df=df, freq="B", h=5, seasonality=5, target=target)
+
+
+def test_reversed_input_gives_the_same_data():
+    df = _dataset(300).df
+    reverse = df.iloc[::-1].reset_index(drop=True)
+    pd.testing.assert_frame_equal(ExperimentDatasetParser._validate_df(reverse), df)
+
+
+def test_repeated_dates_warn():
+    import pytest
+
+    df = _dataset(300).df
+    with pytest.warns(UserWarning, match="1 repeated dates"):
+        ExperimentDatasetParser._validate_df(pd.concat([df, df.tail(1)]))
+
+
+def test_selection_days_come_before_the_backtest_days():
+    from timecopilot.evaluation.variance import compare, detect
+
+    data = _dataset(800)
+    _, cv, note = compare(data, [EWMA()])
+    bt, text = detect(data, EWMA(), 99)
+    assert len(cv) == 250 and len(bt) == 250
+    assert cv["ds"].max() < bt["ds"].min()  # chosen without the backtest days
+    assert "kept for the VaR backtest" in note and "optimistic" not in text
+
+
+def test_short_series_says_the_backtest_is_optimistic():
+    from timecopilot.evaluation.variance import compare
+
+    _, cv, note = compare(_dataset(520), [EWMA()])
+    assert len(cv) == 250 and "p-values are optimistic" in note
+
+
+def test_history_leaves_out_the_evaluation_days():
+    from timecopilot.evaluation import TARGETS
+
+    variance, mean = _dataset(800), _dataset(800, "mean")
+    assert len(TARGETS["variance"].history(variance)) == 300  # 800 - 250 - 250
+    assert len(TARGETS["mean"].history(mean)) == 795  # 800 - h

@@ -1,3 +1,4 @@
+import _warnings
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from pydantic_ai.agent import AgentRunResult
 
-from ..evaluation import TARGETS, get_target
+from ..evaluation import TARGETS, get_target, target_from_text
 from ..models.utils.forecaster import (
     get_seasonality,
     maybe_convert_col_to_datetime,
@@ -20,6 +21,12 @@ warnings.simplefilter(
     action="ignore",
     category=FutureWarning,
 )
+
+
+def warn_user(message: str, stacklevel: int = 2) -> None:
+    """warnings.warn that still works after `import tsfeatures`, which replaces
+    warnings.warn with a function that does nothing."""
+    _warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
 
 
 class DatasetParams(BaseModel):
@@ -112,19 +119,33 @@ class ExperimentDatasetParser:
             df = ExperimentDatasetParser.read_df(df)
         if "unique_id" not in df.columns:
             df["unique_id"] = "series_0"
-        return maybe_convert_col_to_datetime(df, "ds")
+        df = maybe_convert_col_to_datetime(df, "ds")
+        # Every split (last days for the test, windows before them) assumes
+        # time order: sort, and warn about repeated dates.
+        dup = df.duplicated(["unique_id", "ds"])
+        if dup.any():
+            ids = ", ".join(map(str, df.loc[dup, "unique_id"].unique()[:5]))
+            warn_user(
+                f"{int(dup.sum())} repeated dates (series {ids}): check the data.",
+                stacklevel=3,
+            )
+        return df.sort_values(["unique_id", "ds"], kind="stable").reset_index(drop=True)
 
     @staticmethod
     def _finalize_params(
         params: DatasetParams,
         df: pd.DataFrame,
         target: str | None = None,
+        query: str | None = None,
     ) -> "ExperimentDataset":
         params.freq = params.freq or maybe_infer_freq(df, freq=None)
         params.seasonality = params.seasonality or get_seasonality(params.freq)
         params.h = params.h or 2 * params.seasonality
-        from_query = params.target if params.target in TARGETS else None
-        params.target = target or from_query or "mean"
+        # Priority: the explicit argument, then the target's keywords in the
+        # query (deterministic), then the LLM's reading, then "mean".
+        from_llm = (params.target or "").strip().lower()
+        from_llm = from_llm if from_llm in TARGETS else None
+        params.target = target or target_from_text(query) or from_llm or "mean"
         return ExperimentDataset(df=df, **params.dict())
 
     @staticmethod
@@ -162,7 +183,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df, target)
+        return self._finalize_params(params, df, target, query)
 
     async def parse_async(
         self,
@@ -180,7 +201,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df, target)
+        return self._finalize_params(params, df, target, query)
 
 
 @dataclass

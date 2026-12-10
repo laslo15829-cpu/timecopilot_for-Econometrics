@@ -7,7 +7,7 @@ import timecopilot.models.foundation as foundation
 from timecopilot.models.adapters.sktime import SKTimeAdapter
 from timecopilot.models.ensembles.median import MedianEnsemble
 from timecopilot.models.prophet import Prophet
-from timecopilot.models.utils.forecaster import Forecaster
+from timecopilot.models.utils.forecaster import Forecaster, VolatilityForecaster
 
 MODEL_CLASSES = [
     getattr(module, name)
@@ -23,6 +23,10 @@ def test_base_forecaster_defaults_to_mean():
 
 
 @pytest.mark.parametrize("model_cls", MODEL_CLASSES, ids=lambda c: c.__name__)
-def test_model_declares_mean_target(model_cls):
+def test_model_declares_its_target(model_cls):
+    # Written in each class: "variance" for the variance models (the ...Vol
+    # wrappers of the foundation models), "mean" for all the others.
     assert "supported_targets" in vars(model_cls)
-    assert model_cls.supported_targets == frozenset({"mean"})
+    variance = issubclass(model_cls, VolatilityForecaster)
+    expected = frozenset({"variance"}) if variance else frozenset({"mean"})
+    assert model_cls.supported_targets == expected

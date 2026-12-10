@@ -20,22 +20,79 @@ from .measures import (
     looks_like_prices,
     mcs_summary,
     qlike,
+    qlike_pointwise,
     tail_factors,
     variance_diagnostics,
 )
 
 BASELINE = "EWMA"
 METRIC = "QLIKE"
-TEST_DAYS = 250
-"""One-day-ahead forecasts used to compare and backtest the models."""
+KEYWORDS = r"(?i:volatilit|variance|garch|value.at.risk|expected.shortfall)|\bVaR\b"
+"""Words that name the variance target in a query."""
 ALPHA = 0.01
 """Tail probability of the VaR and ES returned with the forecast."""
+INSTRUCTIONS = """
+Forecast target: VARIANCE. The column y holds returns, and every model
+forecasts their conditional variance. This overrides the system prompt:
+- Only these models are available: {models}.
+- The baseline is EWMA (not SeasonalNaive) and the metric is QLIKE (lower is
+  better), not MASE.
+- is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
+- Start with variance_diagnostics_tool instead of tsfeatures_tool.
+- cross_validation_tool compares one-day-ahead forecasts over the selection
+  period (the days just before the backtest period) and returns
+  Diebold-Mariano p-values and the Model Confidence Set.
+- Select the model with the lowest QLIKE.
+- detect_anomalies_tool runs a VaR backtest of the selected model
+  (one-day-ahead forecasts over the backtest period, the last days, not
+  used by the comparison). Call it with level={level}.
+- tsfeatures_analysis, model_comparison, risk_analysis and anomaly_analysis
+  are replaced by factual text computed from the numbers: do not interpret,
+  a short placeholder is enough there.
+- reason_for_selection is also replaced by factual text: a placeholder is
+  enough there.
+- model_details and forecast_analysis: one short factual sentence each. No
+  speculation about causes or market regimes.
+- Quote only numbers returned by the tools; the number of days of each
+  period is given in their output.
+""".replace("{level}", f"{100 * (1 - ALPHA):g}")
+"""What the LLM is told on top of the system prompt ({models}: the variance
+models available)."""
+QUERY_NOTE = (
+    "\nTarget: VARIANCE. eval_df holds QLIKE (lower is better), "
+    "not MASE; the baseline is EWMA. Quote only numbers present "
+    "in these tables."
+)
+"""Added to the tables given to the question agent."""
+TEST_DAYS = 250
+"""One-day-ahead forecasts used to compare and backtest the models."""
 
 
-def _n_test(df: pd.DataFrame) -> int:
-    """Test days: 250, fewer if the shortest series has less than 500 days."""
+def _periods(df: pd.DataFrame) -> tuple[int, int]:
+    """(selection days, backtest days) per series.
+
+    The VaR backtest uses the last n_bt days. The models are compared on the
+    n_sel days just before, so the backtest judges a choice made without its
+    days. Each period keeps at least TEST_DAYS days of estimation before it.
+    A series too short for two periods (under 550 days) gets n_sel = 0: the
+    comparison then uses the backtest days too, and the texts say so.
+    """
     shortest = int(df.groupby("unique_id").size().min())
-    return min(TEST_DAYS, shortest - TEST_DAYS)
+    n_bt = min(TEST_DAYS, shortest - TEST_DAYS)
+    n_sel = min(TEST_DAYS, shortest - n_bt - TEST_DAYS)
+    return (n_sel if n_sel >= 50 else 0), n_bt
+
+
+def _drop_last(df: pd.DataFrame, n: int) -> pd.DataFrame:
+    """Each series without its last n rows."""
+    return df[df.groupby("unique_id").cumcount(ascending=False) >= n]
+
+
+def history(dataset) -> pd.DataFrame:
+    """The returns before every evaluation day (selection and backtest): the
+    diagnostics use only this part."""
+    n_sel, n_bt = _periods(dataset.df)
+    return _drop_last(dataset.df, n_sel + n_bt) if n_bt >= 50 else dataset.df
 
 
 def check_input(df: pd.DataFrame) -> str:
@@ -91,7 +148,7 @@ def one_step_cv(df, models, n_test: int) -> pd.DataFrame:
 
 
 def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
-    """QLIKE of one-day-ahead forecasts over the last 250 days, with
+    """QLIKE of one-day-ahead forecasts over the backtest period, with
     Diebold-Mariano and MCS. Short series (< 300 days): cross-validation.
 
     Returns:
@@ -99,24 +156,59 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
         text of the tests.
     """
     aliases = [m.alias for m in models]
-    n_test = _n_test(dataset.df)
-    if n_test >= 50:
-        cv = one_step_cv(dataset.df, models, n_test)
-    else:
+    n_sel, n_bt = _periods(dataset.df)
+    if n_bt < 50:
         cv = TimeCopilotForecaster(models=models).cross_validation(
             df=dataset.df, h=dataset.h, freq=dataset.freq
         )
+    elif n_sel:
+        cv = one_step_cv(_drop_last(dataset.df, n_bt), models, n_sel)
+    else:
+        cv = one_step_cv(dataset.df, models, n_bt)
     eval_df = score(cv, dataset.df, aliases)
     eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
-    if n_test < 50:
+    if n_bt < 50:
         return eval_df, None, ""
     note = (
-        f"QLIKE of {n_test} one-day-ahead forecasts per series.\n"
+        f"QLIKE of {n_sel or n_bt} one-day-ahead forecasts per series. "
+        + _period_text(n_sel, n_bt)
+        + "\n"
         + dm_summary(cv, eval_df, aliases, baseline=BASELINE)
         + "\n"
         + mcs_summary(cv, aliases)
     )
     return eval_df, cv, note
+
+
+def _period_text(n_sel: int, n_bt: int) -> str:
+    if n_sel:
+        return (
+            f"Compared on the {n_sel} days before the last {n_bt}, which are kept "
+            "for the VaR backtest."
+        )
+    return (
+        "The series is too short to keep separate days for the VaR backtest: it "
+        "uses the same days, so its p-values are optimistic."
+    )
+
+
+WINNER_CURSE = (
+    "The lowest score among several models on the same days is optimistic "
+    "(the best of several noisy scores); the MCS lists the models that cannot "
+    "be told apart, and the VaR backtest gives a score measured after the choice."
+)
+
+
+def _after_choice(bt: pd.DataFrame, alias: str, cv_df) -> str:
+    """QLIKE of the backtest forecasts, and whether its days were used to choose."""
+    value = float(qlike_pointwise(bt["y"], bt[alias]).mean())
+    shared = cv_df is not None and bool(set(bt["ds"]) & set(cv_df["ds"]))
+    where = (
+        "same days as the model comparison: optimistic"
+        if shared
+        else "days not used to choose the model"
+    )
+    return f"QLIKE of {alias} over the backtest: {value:.4f} ({where})."
 
 
 def forecast(dataset, model) -> tuple[pd.DataFrame, dict, str]:
@@ -158,13 +250,14 @@ def var_backtest(df, model, n_test: int = TEST_DAYS, alpha: float = ALPHA):
 
 
 def detect(dataset, model, level: int) -> tuple[pd.DataFrame | None, str]:
-    """VaR backtest of the model at `level` over the last 250 days."""
-    n_test = _n_test(dataset.df)
-    if n_test < 50:
+    """VaR backtest of the model at `level` over the backtest period."""
+    n_sel, n_bt = _periods(dataset.df)
+    if n_bt < 50:
         return None, "Series too short for a VaR backtest (need 300 days)."
     alpha = 1 - level / 100
-    bt = var_backtest(dataset.df, model, n_test, alpha)
-    return bt, backtest_summary(bt, model.alias, alpha)
+    bt = var_backtest(dataset.df, model, n_bt, alpha)
+    text = backtest_summary(bt, model.alias, alpha)
+    return bt, text + "\n" + _period_text(n_sel, n_bt)
 
 
 def factual_text(result) -> dict[str, str]:
@@ -197,7 +290,7 @@ def factual_text(result) -> dict[str, str]:
             f"{model} has a {METRIC} of {scores[model]:.4f}, against "
             f"{scores[BASELINE]:.4f} for the {BASELINE} baseline; lowest: "
             f"{scores.idxmin()} ({scores.min():.4f}). Diebold-Mariano and MCS "
-            "results are in the model comparison above."
+            "results are in the model comparison above. " + WINNER_CURSE
         )
     risk = "No forecast."
     fcst, fits = result.fcst_df, getattr(result, "fits", None)
@@ -219,7 +312,11 @@ def factual_text(result) -> dict[str, str]:
         bt_model = hit_col.removesuffix("-anomaly")
         var_col = next(c for c in bt.columns if c.startswith(f"{bt_model}-VaR-"))
         alpha = 1 - int(var_col.rsplit("-", 1)[1]) / 100
-        anomalies = backtest_summary(bt, bt_model, alpha)
+        anomalies = (
+            backtest_summary(bt, bt_model, alpha)
+            + "\n"
+            + _after_choice(bt, bt_model, getattr(result, "cv_df", None))
+        )
     return {
         "tsfeatures_analysis": features,
         "model_comparison": comparison,
@@ -250,9 +347,19 @@ def report(result) -> str:
         "fitted innovation law. In the model comparison and the backtest, each "
         f"model is re-estimated every day on a rolling window (the returns before "
         f"the last {TEST_DAYS} days, moved one day at a time); AutoGARCH chooses "
-        "its specification once, on the first window.",
+        "its specification once, on the first window. The models are compared "
+        f"on the {TEST_DAYS} days before the backtest period, so the backtest days are "
+        "not used to choose (unless the series is too short, as then said). "
+        "Diagnostics use only the returns before these days. Models on log(r**2) "
+        "(names ending in Vol) estimate no innovation law: their VaR uses the "
+        "normal law.",
     ]
     return "\n".join(lines)
+
+
+def plot_models(df, fcst_df, models, anomalies_df=None):
+    """plot() for the first of `models`, with its VaR backtest if any."""
+    return plot(df, fcst_df, models[0], anomalies_df)
 
 
 def plot(df, fcst_df, model, backtest_df=None, unique_id=None, last=TEST_DAYS):

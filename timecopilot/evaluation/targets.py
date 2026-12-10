@@ -5,6 +5,7 @@ the dataset parser and the CLI never test the target name themselves: adding a
 target means adding one module (like mean.py or variance.py) and one entry here.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -29,6 +30,19 @@ class TargetSpec:
     forecast: Callable
     detect: Callable
     factual_text: Callable
+    report: Callable
+    """Markdown report of a finished analysis, attached to the result."""
+    keywords: str
+    """Regex of the words that name this target in a query ("" for none)."""
+    history: Callable
+    """The data before the evaluation days: diagnostics and features use only
+    this part, so they see nothing of the days used to score the models."""
+    instructions: str
+    """Added to the LLM prompt ({models}: this target's models; "" for none)."""
+    query_note: str
+    """Added to the tables given to the question agent ("" for none)."""
+    plot: Callable
+    """plot(df, fcst_df, models, anomalies_df) -> matplotlib figure."""
 
 
 TARGETS: dict[str, TargetSpec] = {
@@ -44,6 +58,12 @@ TARGETS: dict[str, TargetSpec] = {
         forecast=mean.forecast,
         detect=mean.detect,
         factual_text=mean.factual_text,
+        report=mean.report,
+        keywords="",
+        history=mean.history,
+        instructions=mean.INSTRUCTIONS,
+        query_note=mean.QUERY_NOTE,
+        plot=mean.plot,
     ),
     "variance": TargetSpec(
         name="variance",
@@ -57,6 +77,12 @@ TARGETS: dict[str, TargetSpec] = {
         forecast=variance.forecast,
         detect=variance.detect,
         factual_text=variance.factual_text,
+        report=variance.report,
+        keywords=variance.KEYWORDS,
+        history=variance.history,
+        instructions=variance.INSTRUCTIONS,
+        query_note=variance.QUERY_NOTE,
+        plot=variance.plot_models,
     ),
 }
 
@@ -66,3 +92,16 @@ def get_target(name: str) -> TargetSpec:
     if name not in TARGETS:
         raise ValueError(f"target must be one of {list(TARGETS)}, not {name!r}")
     return TARGETS[name]
+
+
+def target_from_text(text: str | None) -> str | None:
+    """The target named in a free text, when exactly one target's keywords
+    appear in it; None otherwise (the LLM's reading is then used)."""
+    if not text:
+        return None
+    found = [
+        name
+        for name, spec in TARGETS.items()
+        if spec.keywords and re.search(spec.keywords, text)
+    ]
+    return found[0] if len(found) == 1 else None

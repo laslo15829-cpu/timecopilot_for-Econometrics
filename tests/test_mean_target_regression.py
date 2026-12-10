@@ -93,10 +93,19 @@ class ScriptedLLM:
             for part in message.parts:
                 if isinstance(part, ToolReturnPart):
                     self.tool_returns[part.tool_name] = str(part.content)
+                text = None
                 if isinstance(part, RetryPromptPart):
                     # The tool name and wrapping text of retry prompts vary
                     # across pydantic-ai versions: keep the raw text only.
                     text = f"{part.content} {part.model_response()}"
+                elif (
+                    isinstance(part, ToolReturnPart)
+                    and part.tool_name == "final_result"
+                ):
+                    # Recent pydantic-ai versions send an output validator's
+                    # retry back as the return of the final_result call.
+                    text = str(part.content)
+                if text is not None:
                     if text not in self.retry_prompts:
                         self.retry_prompts.append(text)
         step = len(self.tool_calls)
@@ -288,6 +297,7 @@ def test_analyze_returns_the_expected_dataframes():
 
     assert f"{SELECTED_MODEL}-anomaly" in result.anomalies_df.columns
     assert result.anomalies_df[f"{SELECTED_MODEL}-anomaly"].dtype == bool
+    assert result.report.startswith(f"# Forecast report: {SELECTED_MODEL}")
 
 
 def test_cross_validation_scores_are_unchanged():

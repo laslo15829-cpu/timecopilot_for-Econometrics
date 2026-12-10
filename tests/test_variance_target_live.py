@@ -37,7 +37,7 @@ def test_analyze_variance_with_gemini():
     tc = TimeCopilot(llm=_gemini())
     result = tc.analyze(df=_returns(), h=5, freq="D", target="variance")
     selected = result.output.selected_model
-    assert selected in tc.variance_forecasters
+    assert selected in tc.models_by_target["variance"]
     scores = result.eval_df.drop(columns="metric").iloc[0]
     assert result.eval_df["metric"].tolist() == ["qlike"]
     if "EWMA" in scores and selected != "EWMA":

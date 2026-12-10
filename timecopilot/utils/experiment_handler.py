@@ -1,18 +1,15 @@
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from pydantic_ai.agent import AgentRunResult
-from utilsforecast.evaluation import evaluate
-from utilsforecast.losses import mase
 
+from ..evaluation import TARGETS, get_target
 from ..models.utils.forecaster import (
     get_seasonality,
     maybe_convert_col_to_datetime,
@@ -23,21 +20,6 @@ warnings.simplefilter(
     action="ignore",
     category=FutureWarning,
 )
-
-
-def qlike(
-    df: pd.DataFrame,
-    models: list[str],
-    id_col: str = "unique_id",
-    target_col: str = "y",
-    cutoff_col: str = "cutoff",
-) -> pd.DataFrame:
-    """QLIKE loss of variance forecasts, with y**2 as realized variance."""
-    realized = df[target_col] ** 2
-    res = df[[id_col]].copy()
-    for model in models:
-        res[model] = np.log(df[model]) + realized / df[model]
-    return res.groupby(id_col, observed=True)[models].mean().reset_index()
 
 
 class DatasetParams(BaseModel):
@@ -141,7 +123,7 @@ class ExperimentDatasetParser:
         params.freq = params.freq or maybe_infer_freq(df, freq=None)
         params.seasonality = params.seasonality or get_seasonality(params.freq)
         params.h = params.h or 2 * params.seasonality
-        from_query = params.target if params.target in ("mean", "variance") else None
+        from_query = params.target if params.target in TARGETS else None
         params.target = target or from_query or "mean"
         return ExperimentDataset(df=df, **params.dict())
 
@@ -220,22 +202,8 @@ class ExperimentDataset:
         forecast_df : pd.DataFrame
             df should have columns: unique_id, ds, cutoff, y, and models
         """
-        for model in models:
-            if forecast_df[model].isna().sum() > 0:
-                print(forecast_df.loc[forecast_df[model].isna()]["unique_id"].unique())
-                raise ValueError(f"model {model} has NaN values")
-
-        if self.target == "variance":
-            metrics = [qlike]
-        else:
-            metrics = [partial(mase, seasonality=self.seasonality)]
-        eval_df = evaluate(
-            df=forecast_df,
-            train_df=self.df,
-            metrics=metrics,
-            models=models,
-        )
-        return eval_df
+        spec = get_target(self.target)
+        return spec.score(forecast_df, self.df, models, self.seasonality)
 
 
 @dataclass

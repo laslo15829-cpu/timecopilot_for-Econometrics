@@ -30,7 +30,12 @@ from mlforecast.auto import (
 )
 from mlforecast.utils import PredictionIntervals
 
-from .utils.forecaster import Forecaster, QuantileConverter, get_seasonality
+from .utils.forecaster import (
+    Forecaster,
+    LogVarianceForecaster,
+    QuantileConverter,
+    get_seasonality,
+)
 
 os.environ["NIXTLA_ID_AS_COL"] = "true"
 
@@ -766,3 +771,119 @@ class AutoCatboost(Forecaster):
             level=level,
             quantiles=quantiles,
         )
+
+
+class AutoLinearRegressionVol(LogVarianceForecaster):
+    """AutoLinearRegression on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(
+        self, alias: str = "AutoLinearRegressionVol", context: int = 1024, **kwargs
+    ):
+        super().__init__(AutoLinearRegression(**kwargs), alias, context)
+
+
+class AutoRidgeVol(LogVarianceForecaster):
+    """AutoRidge on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoRidgeVol", context: int = 1024, **kwargs):
+        super().__init__(AutoRidge(**kwargs), alias, context)
+
+
+class AutoLassoVol(LogVarianceForecaster):
+    """AutoLasso on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoLassoVol", context: int = 1024, **kwargs):
+        super().__init__(AutoLasso(**kwargs), alias, context)
+
+
+class AutoElasticNetVol(LogVarianceForecaster):
+    """AutoElasticNet on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoElasticNetVol", context: int = 1024, **kwargs):
+        super().__init__(AutoElasticNet(**kwargs), alias, context)
+
+
+class AutoLGBMVol(LogVarianceForecaster):
+    """AutoLGBM on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoLGBMVol", context: int = 1024, **kwargs):
+        super().__init__(AutoLGBM(**kwargs), alias, context)
+
+
+class AutoXGBoostVol(LogVarianceForecaster):
+    """AutoXGBoost on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoXGBoostVol", context: int = 1024, **kwargs):
+        super().__init__(AutoXGBoost(**kwargs), alias, context)
+
+
+class AutoRandomForestVol(LogVarianceForecaster):
+    """AutoRandomForest on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(
+        self, alias: str = "AutoRandomForestVol", context: int = 1024, **kwargs
+    ):
+        super().__init__(AutoRandomForest(**kwargs), alias, context)
+
+
+class AutoCatboostVol(LogVarianceForecaster):
+    """AutoCatboost on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoCatboostVol", context: int = 1024, **kwargs):
+        super().__init__(AutoCatboost(**kwargs), alias, context)

@@ -1,5 +1,4 @@
 import re
-import sys
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -37,22 +36,8 @@ from tsfeatures.tsfeatures import _get_feats
 
 from .evaluation import TARGETS, get_target
 from .forecaster import Forecaster
+from .models import foundation
 from .models.adapters.sktime import SKTimeAdapter
-from .models.foundation.chronos import ChronosVol
-from .models.foundation.ciproto import CIProtoVol
-from .models.foundation.flowstate import FlowStateVol
-from .models.foundation.kumo import KumoVol
-from .models.foundation.moirai import MoiraiVol
-from .models.foundation.patchtst_fm import PatchTSTFMVol
-from .models.foundation.simons import SimonsVol
-from .models.foundation.sundial import SundialVol
-from .models.foundation.t0 import T0Vol
-from .models.foundation.tabby import TabbyVol
-from .models.foundation.tafsut import TafsutVol
-from .models.foundation.timesfm import TimesFMVol
-from .models.foundation.timestral import TimestralVol
-from .models.foundation.tirex import TiRexVol
-from .models.foundation.toto import TotoVol
 from .models.ml import (
     AutoCatboostVol,
     AutoElasticNetVol,
@@ -159,28 +144,34 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     AutoPatchTSTVol(),
     AutoTFTVol(),
     AutoDeepARVol(),
-    # log(r**2) envelope: foundation models
-    ChronosVol(),
-    TimesFMVol(),
-    MoiraiVol(),
-    TiRexVol(),
-    TotoVol(),
-    SundialVol(),
-    FlowStateVol(),
-    PatchTSTFMVol(),
-    TimestralVol(),
-    TabbyVol(),
-    TafsutVol(),
-    T0Vol(),
-    KumoVol(),
-    SimonsVol(),
-    CIProtoVol(),
+    # log(r**2) envelope: foundation models available on this Python version
+    # (timecopilot/models/foundation/__init__.py imports each one only where
+    # its package supports the running Python, e.g. Sundial below 3.13)
+    *(
+        getattr(foundation, name)()
+        for name in (
+            "ChronosVol",
+            "TimesFMVol",
+            "MoiraiVol",
+            "TiRexVol",
+            "TotoVol",
+            "SundialVol",
+            "FlowStateVol",
+            "PatchTSTFMVol",
+            "TimestralVol",
+            "TabbyVol",
+            "TafsutVol",
+            "T0Vol",
+            "KumoVol",
+            "SimonsVol",
+            "CIProtoVol",
+            "TimeH2OVol",
+        )
+        if hasattr(foundation, name)
+    ),
 ]
-"""Every variance model of the zoo: the comparison chooses among them."""
-if sys.version_info >= (3, 12):  # TimeH2O requires Python >= 3.12
-    from .models.foundation.timeh2o import TimeH2OVol
-
-    DEFAULT_VARIANCE_MODELS.append(TimeH2OVol())
+"""Every variance model of the zoo that runs on this Python version: the
+comparison chooses among them."""
 
 TSFEATURES: dict[str, Callable] = {
     "acf_features": acf_features,

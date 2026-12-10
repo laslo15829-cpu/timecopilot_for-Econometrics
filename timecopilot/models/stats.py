@@ -47,6 +47,7 @@ from statsforecast.utils import ConformalIntervals
 from .utils.forecaster import (
     Forecaster,
     QuantileConverter,
+    VolatilityFit,
     VolatilityForecaster,
     get_seasonality,
 )
@@ -802,14 +803,31 @@ def _forecast_method(vol: str, power: float, h: int, method: str) -> str:
     return method
 
 
-def _markers(vol: str, dist: str, power: float) -> dict[str, float]:
-    """Flags kept with the parameters, read by utils.volatility."""
-    flags = {vol.lower(): 1.0} if vol in ("EGARCH", "APARCH", "FIGARCH") else {}
-    if vol == "GARCH" and power != 2:
-        flags["tarch"] = 1.0
-    if dist == "ged":
-        flags["ged"] = 1.0
-    return flags
+def _persistence(vol: str, power: float, params: dict) -> float:
+    """alpha + beta + gamma / 2 for a GARCH or GJR, beta for an EGARCH.
+
+    nan when there is no simple formula (APARCH, FIGARCH, TARCH): the report
+    then says n/a rather than a wrong number.
+    """
+
+    def total(prefix):
+        return sum(v for k, v in params.items() if k.startswith(prefix))
+
+    if vol == "EGARCH":
+        return total("beta")
+    if vol in ("APARCH", "FIGARCH") or power != 2:
+        return float("nan")
+    return total("alpha") + total("beta") + total("gamma") / 2
+
+
+def _arch_fit(res, spec: dict) -> VolatilityFit:
+    """The VolatilityFit of an estimated arch model."""
+    params = {k: float(v) for k, v in res.params.items()}
+    return VolatilityFit(
+        params=params,
+        dist=spec["dist"],
+        persistence=_persistence(spec["vol"], spec["power"], params),
+    )
 
 
 class GARCH(VolatilityForecaster):
@@ -861,19 +879,22 @@ class GARCH(VolatilityForecaster):
         self.simulations = simulations
         self.alias = alias
 
+    def _spec(self) -> dict:
+        """arch_model arguments of this model."""
+        return {
+            "mean": self.mean,
+            "lags": self.lags,
+            "vol": self.vol,
+            "p": self.p,
+            "o": self.o,
+            "q": self.q,
+            "power": self.power,
+            "dist": self.dist,
+        }
+
     def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
-        res = arch_model(
-            y,
-            mean=self.mean,
-            lags=self.lags,
-            vol=self.vol,
-            p=self.p,
-            o=self.o,
-            q=self.q,
-            power=self.power,
-            dist=self.dist,
-            rescale=False,
-        ).fit(disp="off", show_warning=False)
+        spec = self._spec()
+        res = arch_model(y, rescale=False, **spec).fit(disp="off", show_warning=False)
         if res.convergence_flag != 0:
             raise RuntimeError("GARCH estimation did not converge")
         fcst = res.forecast(
@@ -883,10 +904,7 @@ class GARCH(VolatilityForecaster):
             random_state=np.random.RandomState(0),
             reindex=False,
         )
-        self._last_params = {
-            **dict(res.params),
-            **_markers(self.vol, self.dist, self.power),
-        }
+        self._last_fit = _arch_fit(res, spec)
         return fcst.variance.to_numpy()[-1]
 
 
@@ -974,7 +992,7 @@ class EWMA(VolatilityForecaster):
             sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
             if t + 1 >= split:
                 out[t + 1 - split] = sigma2
-        return out, self._fit()
+        return out, [self._fit()] * n_test
 
 
 class AutoGARCH(VolatilityForecaster):
@@ -1063,11 +1081,10 @@ class AutoGARCH(VolatilityForecaster):
         return fcst.variance.to_numpy()[-1]
 
     def one_step_variance(self, y, n_test):
-        """Selected and estimated once on y[:-n_test], then the arch filter
-        of the selected specification, parameters fixed.
-
-        The selection made by a previous forecast (selected_, selected_spec_)
-        is restored afterwards: the test period does not overwrite it.
+        """Rolling scheme on the specification selected once, on the returns
+        before the test period: re-selecting each day would refit the whole
+        grid for every test day. The selection of a previous forecast
+        (selected_, selected_spec_) is restored afterwards.
         """
         saved = {
             k: getattr(self, k)
@@ -1076,9 +1093,9 @@ class AutoGARCH(VolatilityForecaster):
         }
         y = np.asarray(y, dtype=float)
         self._forecast_variance(y[:-n_test], 1)
-        fit, spec = self._last_fit, self.selected_spec_
+        chosen = GARCH(**self.selected_spec_, simulations=self.simulations)
         self.__dict__.update(saved)
-        return _arch_one_step(y, n_test, spec, fit), fit
+        return chosen.one_step_variance(y, n_test)
 
 
 class HistoricAverage(Forecaster):

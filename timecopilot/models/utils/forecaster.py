@@ -89,7 +89,8 @@ class VolatilityForecaster(Forecaster):
     `df["y"]` must already hold returns (preferably in percent). Subclasses
     implement `_forecast_variance(y, h)`, the estimation and forecast for one
     series, and set `self._last_fit` there. They may override
-    `one_step_variance` with a faster filter. This class handles everything
+    `one_step_variance` when they have nothing to re-estimate (EWMA). This
+    class handles everything
     they share: the target tag, the loop over the series, the future dates,
     the fallback and the fits per series (`fits_`).
     """
@@ -103,22 +104,31 @@ class VolatilityForecaster(Forecaster):
 
     def one_step_variance(
         self, y: np.ndarray, n_test: int
-    ) -> tuple[np.ndarray, VolatilityFit]:
+    ) -> tuple[np.ndarray, list[VolatilityFit]]:
         """One-day-ahead variance forecasts of the last `n_test` returns of `y`.
 
-        Default: the model is refitted on y[:t] for each test day t (slow but
-        valid for any model). Models with a variance filter override it: they
-        estimate once on y[:-n_test] and keep the parameters fixed.
+        Rolling scheme: for each test day, the model is re-estimated on the
+        `len(y) - n_test` returns just before it, then forecasts one day ahead.
+        A failed estimation falls back, for that day, to the sample variance
+        of the window and an empty fit, as in `forecast`.
 
         Returns:
-            The `n_test` forecasts, and the fit used for the last one.
+            The `n_test` forecasts, and the fit used for each of them.
         """
         y = np.asarray(y, dtype=float)
-        start = len(y) - n_test
-        out = np.array(
-            [self._forecast_variance(y[:t], 1)[0] for t in range(start, len(y))]
-        )
-        return out, self._last_fit
+        window = len(y) - n_test
+        out, fits = np.empty(n_test), []
+        for i in range(n_test):
+            sample = y[i : window + i]
+            try:
+                out[i] = float(self._forecast_variance(sample, 1)[0])
+                if not np.isfinite(out[i]):
+                    raise RuntimeError("invalid variance forecast")
+                fits.append(self._last_fit)
+            except Exception:
+                out[i] = np.var(sample, ddof=1)
+                fits.append(VolatilityFit())
+        return out, fits
 
     @property
     def fitted_params_(self) -> dict:

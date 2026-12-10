@@ -65,6 +65,22 @@ class Forecaster(_Forecaster):
         return maybe_infer_freq(df, freq)
 
 
+@dataclass
+class VolatilityFit:
+    """What a variance model estimated on one series.
+
+    This is the whole contract between the variance models and the evaluation
+    layer: the evaluation reads these three fields and nothing else.
+    """
+
+    params: dict[str, float] = field(default_factory=dict)
+    """Estimated parameters, numbers only (empty for the fallback)."""
+    dist: str = "normal"
+    """Innovation law: "normal", "t", "skewt" or "ged"."""
+    persistence: float = float("nan")
+    """How long a variance shock lasts (nan when there is no simple formula)."""
+
+
 class VolatilityForecaster(Forecaster):
     """Base for the models that forecast the conditional variance of returns.
 

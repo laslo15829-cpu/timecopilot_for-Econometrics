@@ -957,8 +957,24 @@ class EWMA(VolatilityForecaster):
         sigma2 = np.var(y[:30], ddof=1)
         for r in y:
             sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
-        self._last_params = {"alpha[1]": 1 - self.lam, "beta[1]": self.lam}
+        self._last_fit = self._fit()
         return np.full(h, sigma2)
+
+    def _fit(self) -> VolatilityFit:
+        params = {"alpha[1]": 1 - self.lam, "beta[1]": self.lam}
+        return VolatilityFit(params=params, dist="normal", persistence=1.0)
+
+    def one_step_variance(self, y, n_test):
+        """The EWMA recursion itself: nothing to estimate."""
+        y = np.asarray(y, dtype=float)
+        split = len(y) - n_test
+        sigma2 = np.var(y[:30], ddof=1)
+        out = np.empty(n_test)
+        for t, r in enumerate(y[:-1]):
+            sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
+            if t + 1 >= split:
+                out[t + 1 - split] = sigma2
+        return out, self._fit()
 
 
 class AutoGARCH(VolatilityForecaster):

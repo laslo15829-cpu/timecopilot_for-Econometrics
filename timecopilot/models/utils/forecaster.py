@@ -103,6 +103,7 @@ class VolatilityForecaster(Forecaster):
     def fitted_params_(self) -> dict:
         """Estimated parameters per series (see `fits_` for the full fits)."""
         return {uid: fit.params for uid, fit in self.fits_.items()}
+
     def forecast(
         self,
         df: pd.DataFrame,

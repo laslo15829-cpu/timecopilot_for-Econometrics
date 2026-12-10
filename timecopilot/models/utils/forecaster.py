@@ -18,8 +18,11 @@ __all__ = [
     "QuantileConverter",
     "VolatilityFit",
     "VolatilityForecaster",
+    "LogVarianceForecaster",
+    "QuantileVarianceForecaster",
     "_DataProcessor",
     "get_seasonality",
+    "log_squares",
     "maybe_convert_col_to_datetime",
     "maybe_infer_freq",
 ]
@@ -189,3 +192,213 @@ class VolatilityForecaster(Forecaster):
                 )
             )
         return pd.concat(out, ignore_index=True)
+
+
+def log_squares(y: np.ndarray) -> tuple[np.ndarray, float]:
+    """log(y**2 + eps) and the shift c that maps it back to a variance.
+
+    If y = sigma * z, then log(y**2) = log(sigma**2) + log(z**2). A model of
+    log(y**2) therefore forecasts log(sigma**2) up to a constant. c is chosen
+    so that exp(mean of log(y**2) + c) is the mean of y**2 over the sample.
+    This c is biased upwards when the variance moves (Jensen): it is only the
+    fallback of LogVarianceForecaster, which recomputes c by smearing.
+    eps avoids log(0) on days with a zero return.
+    """
+    y = np.asarray(y, dtype=float)
+    z = np.log(y**2 + 1e-4 * np.var(y))
+    return z, float(np.log(np.mean(y**2)) - np.mean(z))
+
+
+class LogVarianceForecaster(VolatilityForecaster):
+    """Variance from any level model of TimeCopilot, applied to log(y**2).
+
+    The level model keeps its own "mean" tag; this wrapper carries the
+    "variance" tag. No innovation law is estimated (the VaR uses the normal
+    law) and the persistence is n/a. The dates given to the level model are
+    one per day, so calendar features have no meaning here.
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    batch_one_step: ClassVar[bool] = True
+    """True when the level model learns nothing across series (zero-shot
+    foundation models, local statistical models): the one-day-ahead forecasts
+    of all test days then run in one call. Global models (ML, neural) learn
+    across series, so a batch would let early days see later data: they set
+    False and are re-estimated day by day."""
+
+    calibration_days: ClassVar[int] = 100
+    """Days just before the forecast origin on which c is computed."""
+    min_window: ClassVar[int] = 100
+    """Below this many days of history, c falls back to log_squares."""
+
+    INDEX_START: ClassVar[pd.Timestamp] = pd.Timestamp("2000-01-01")
+    """First date of the synthetic daily index given to the level model. The
+    real dates are dropped on purpose: trading days have gaps (weekends,
+    holidays) that break the regular frequency most level models need, and
+    each test day becomes its own series, so they could not share real dates
+    anyway. Any date works: only the order of the values is used."""
+
+    def __init__(self, base: Forecaster, alias: str, context: int = 1024):
+        """
+        Args:
+            base (Forecaster): Any level model of TimeCopilot.
+            alias (str): Name of the forecast column.
+            context (int): Number of past days given to the level model.
+        """
+        self.base = base
+        self.alias = alias
+        self.context = context
+
+    @staticmethod
+    def _frame(series: list[tuple[str, np.ndarray]]) -> pd.DataFrame:
+        """One long frame, with daily dates: the level model never sees gaps."""
+        frames = []
+        for uid, z in series:
+            ds = pd.date_range(
+                LogVarianceForecaster.INDEX_START, periods=len(z), freq="D"
+            )
+            frames.append(pd.DataFrame({"unique_id": uid, "ds": ds, "y": z}))
+        return pd.concat(frames, ignore_index=True)
+
+    @staticmethod
+    def _fit(c: float) -> VolatilityFit:
+        return VolatilityFit(params={"c": c}, dist="normal")
+
+    def _predict(self, series: list[np.ndarray], h: int) -> np.ndarray:
+        """Forecasts of log(y**2), one row per series, in one call."""
+        named = [(f"w{k:05d}", z[-self.context :]) for k, z in enumerate(series)]
+        fcst = self.base.forecast(self._frame(named), h=h, freq="D")
+        fcst = fcst.sort_values(["unique_id", "ds"])
+        return fcst[self.base.alias].to_numpy().reshape(len(series), h)
+
+    @staticmethod
+    def _smearing(y_days: np.ndarray, pred_days: np.ndarray) -> float:
+        """c such that exp(forecast + c) is a variance (Duan's smearing).
+
+        Computed on the days just before the forecast, each forecast one day
+        ahead from the data before it: c = log mean(y**2 / exp(forecast)).
+        Unlike the shift of log_squares, it does not grow with the swings of
+        the variance (Jensen), and it uses no day after the forecast origin.
+        """
+        return float(np.log(np.mean(y_days**2 / np.exp(pred_days))))
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        y = np.asarray(y, dtype=float)
+        n, m = len(y), self.calibration_days
+        if n - m < self.min_window:
+            z, c = log_squares(y)
+            pred = self._predict([z], h)[0]
+        else:
+            # Every forecast, calibration days included, uses the n - m days
+            # before it: the batched one-step forecasts give the same numbers.
+            span = n - m
+            pred_all = self._predict(
+                [log_squares(y[e - span : e])[0] for e in range(n - m, n + 1)], h
+            )
+            c = self._smearing(y[n - m :], pred_all[:-1, 0])
+            pred = pred_all[-1]
+        self._last_fit = self._fit(c)
+        return np.exp(pred + c)
+
+    def one_step_variance(
+        self, y: np.ndarray, n_test: int
+    ) -> tuple[np.ndarray, list[VolatilityFit]]:
+        """Same rolling scheme as the base class, in one call when
+        `batch_one_step`: each day is a separate series made of the window
+        just before it, so the level model sees no future value. The forecasts
+        of the calibration days before each test day come from the same call."""
+        if not self.batch_one_step:
+            return super().one_step_variance(y, n_test)
+        y = np.asarray(y, dtype=float)
+        window = len(y) - n_test
+        m = (
+            self.calibration_days
+            if window - self.calibration_days >= self.min_window
+            else 0
+        )
+        days = range(window - m, len(y))
+        span = window - m  # length of every window, as in _forecast_variance
+        out = np.full(n_test, np.nan)
+        fits = [VolatilityFit() for _ in range(n_test)]
+        try:
+            series = [log_squares(y[j - span : j])[0] for j in days]
+            pred = self._predict(series, 1)[:, 0]
+            for i in range(n_test):
+                j = window + i  # the day forecast, at position m + i in pred
+                if m:
+                    c = self._smearing(y[j - m : j], pred[i : m + i])
+                else:
+                    c = log_squares(y[i : window + i])[1]
+                out[i] = np.exp(pred[m + i] + c)
+                fits[i] = self._fit(c)
+        except Exception:
+            pass
+        for i in np.flatnonzero(~np.isfinite(out)):
+            # Same fallback as the base class, for each failed day.
+            out[i] = np.var(y[i : window + i], ddof=1)
+            fits[i] = VolatilityFit()
+        return out, fits
+
+
+class QuantileVarianceForecaster(VolatilityForecaster):
+    """Variance read from the forecast distribution of a probabilistic model
+    (Chronos, TimesFM, Moirai, TiRex, Toto...) given the returns themselves.
+
+    sigma = (q75 - q25) / 1.349, the interquartile range of a normal law:
+    robust to fat tails. No innovation law is estimated (the VaR uses the
+    normal law). An option next to LogVarianceForecaster: the model comparison
+    (QLIKE, DM, MCS) tells which works better on the data. Use as
+    QuantileVarianceForecaster(Chronos(), alias="ChronosQVol").
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    batch_one_step: ClassVar[bool] = True
+    """See LogVarianceForecaster.batch_one_step (False for global models)."""
+
+    def __init__(self, base: Forecaster, alias: str, context: int = 1024):
+        """
+        Args:
+            base (Forecaster): A TimeCopilot model that returns quantiles.
+            alias (str): Name of the forecast column.
+            context (int): Number of past days given to the model.
+        """
+        self.base = base
+        self.alias = alias
+        self.context = context
+
+    def _predict(self, series: list[np.ndarray], h: int) -> np.ndarray:
+        """Variance forecasts, one row per series, in one call."""
+        named = [(f"w{k:05d}", y[-self.context :]) for k, y in enumerate(series)]
+        frame = LogVarianceForecaster._frame(named)
+        fcst = self.base.forecast(frame, h=h, freq="D", quantiles=[0.25, 0.75])
+        fcst = fcst.sort_values(["unique_id", "ds"])
+        a = self.base.alias
+        iqr = fcst[f"{a}-q-75"].to_numpy() - fcst[f"{a}-q-25"].to_numpy()
+        return ((iqr / 1.349) ** 2).reshape(len(series), h)
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        self._last_fit = VolatilityFit(dist="normal")
+        return self._predict([np.asarray(y, dtype=float)], h)[0]
+
+    def one_step_variance(
+        self, y: np.ndarray, n_test: int
+    ) -> tuple[np.ndarray, list[VolatilityFit]]:
+        """Same rolling scheme as the base class, in one call when
+        `batch_one_step` (see LogVarianceForecaster.one_step_variance)."""
+        if not self.batch_one_step:
+            return super().one_step_variance(y, n_test)
+        y = np.asarray(y, dtype=float)
+        window = len(y) - n_test
+        fits = [VolatilityFit(dist="normal") for _ in range(n_test)]
+        try:
+            series = [y[i : window + i] for i in range(n_test)]
+            out = self._predict(series, 1)[:, 0]
+        except Exception:
+            out = np.full(n_test, np.nan)
+        for i in np.flatnonzero(~np.isfinite(out) | (out <= 0)):
+            # Same fallback as the base class, for each failed day.
+            out[i] = np.var(y[i : window + i], ddof=1)
+            fits[i] = VolatilityFit()
+        return out, fits

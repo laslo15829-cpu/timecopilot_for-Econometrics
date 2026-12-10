@@ -1,0 +1,161 @@
+import numpy as np
+import pandas as pd
+import pytest
+from arch.univariate import GARCH as GARCHVol
+from arch.univariate import StudentsT, ZeroMean
+
+from timecopilot.evaluation.measures import qlike_pointwise, tail_factors
+from timecopilot.models import foundation, ml, neural, stats
+from timecopilot.models.stats import (
+    EWMA,
+    HARCH,
+    ConstantVariance,
+    MIDASHyperbolic,
+    RiskMetrics2006,
+    StochVol,
+    ThetaVol,
+)
+from timecopilot.models.utils.forecaster import (
+    LogVarianceForecaster,
+    VolatilityFit,
+    log_squares,
+)
+
+
+def _returns(n=600, seed=0):
+    sim = ZeroMean(volatility=GARCHVol(), distribution=StudentsT(seed=seed))
+    return sim.simulate([0.05, 0.1, 0.85, 6], n)["data"].to_numpy()
+
+
+def _df(y):
+    ds = pd.bdate_range("2020-01-01", periods=len(y))
+    return pd.DataFrame({"unique_id": "s", "ds": ds, "y": y})
+
+
+def _wrappers(module):
+    return [
+        getattr(module, n)
+        for n in dir(module)
+        if n.endswith("Vol")
+        and isinstance(getattr(module, n), type)
+        and issubclass(getattr(module, n), LogVarianceForecaster)
+        and getattr(module, n) is not LogVarianceForecaster
+    ]
+
+
+LOCAL = _wrappers(foundation) + _wrappers(stats)
+GLOBAL = _wrappers(ml) + _wrappers(neural)
+
+
+def test_every_wrapper_is_found():
+    assert len(_wrappers(ml)) == 8 and len(_wrappers(neural)) == 5
+    assert len(_wrappers(stats)) == 5 and len(_wrappers(foundation)) >= 13
+
+
+@pytest.mark.parametrize("cls", LOCAL + GLOBAL, ids=lambda c: c.__name__)
+def test_wrappers_carry_the_variance_tag(cls):
+    assert "supported_targets" in cls.__dict__  # written in the class itself
+    assert cls.supported_targets == frozenset({"variance"})
+
+
+@pytest.mark.parametrize("cls", GLOBAL, ids=lambda c: c.__name__)
+def test_global_models_are_not_batched(cls):
+    # A global model learns across series: a batch would leak later days.
+    assert cls.batch_one_step is False
+
+
+@pytest.mark.parametrize("cls", LOCAL, ids=lambda c: c.__name__)
+def test_local_models_are_batched(cls):
+    assert cls.batch_one_step is True
+
+
+def test_log_squares_maps_back_to_the_mean_of_squares():
+    y = _returns()
+    z, c = log_squares(y)
+    assert np.exp(np.mean(z) + c) == pytest.approx(np.mean(y**2))
+
+
+def test_wrapper_forecast_and_fit():
+    model = ThetaVol()
+    out = model.forecast(_df(_returns()), h=3, freq="B")
+    assert (out["ThetaVol"] > 0).all() and len(out) == 3
+    fit = model.fits_["s"]
+    assert fit.dist == "normal" and np.isnan(fit.persistence) and "c" in fit.params
+
+
+def test_batched_one_step_equals_day_by_day():
+    y = _returns()
+    model = ThetaVol()
+    batch, fits = model.one_step_variance(y, 20)
+    window = len(y) - 20
+    first = model._forecast_variance(y[:window], 1)[0]
+    last = model._forecast_variance(y[19 : window + 19], 1)[0]
+    assert batch[0] == pytest.approx(first) and batch[-1] == pytest.approx(last)
+    assert len(fits) == 20 and all(f.params for f in fits)
+
+
+def test_batched_one_step_falls_back_per_day():
+    class Broken(ThetaVol):
+        def __init__(self):
+            super().__init__(alias="Broken")
+            self.base.forecast = lambda *a, **k: 1 / 0
+
+    y = _returns()
+    out, fits = Broken().one_step_variance(y, 5)
+    assert out[0] == pytest.approx(np.var(y[:-5], ddof=1))
+    assert not any(f.params for f in fits)
+
+
+ESTIMATED = [StochVol, HARCH, MIDASHyperbolic, ConstantVariance]
+FIXED = [EWMA, RiskMetrics2006]
+
+
+@pytest.mark.parametrize("cls", ESTIMATED + FIXED)
+def test_other_models_forecast_and_fit(cls):
+    assert cls.supported_targets == frozenset({"variance"})
+    model = cls()
+    out = model.forecast(_df(_returns()), h=5, freq="B")
+    assert (out[model.alias] > 0).all() and np.isfinite(out[model.alias]).all()
+    fit = model.fits_["s"]
+    assert 0 <= fit.persistence <= 1
+
+
+@pytest.mark.parametrize("cls", ESTIMATED)
+def test_other_models_are_re_estimated_each_day(cls):
+    y = _returns()
+    out, fits = cls().one_step_variance(y, 3)
+    assert out.shape == (3,) and (out > 0).all()
+    assert fits[0].params and fits[0].params != fits[-1].params
+
+
+@pytest.mark.parametrize("cls", FIXED)
+def test_fixed_recursions_use_only_the_past(cls):
+    # nothing estimated: day i of the recursion = forecast from y before day i
+    y = _returns()
+    out, _ = cls().one_step_variance(y, 3)
+    assert out[-1] == pytest.approx(cls()._forecast_variance(y[:-1], 1)[0])
+
+
+def test_student_law_of_arch_models_reaches_the_var():
+    model = MIDASHyperbolic()
+    model.forecast(_df(_returns()), h=1, freq="B")
+    fit = model.fits_["s"]
+    assert fit.dist == "t"
+    assert tail_factors(fit, 0.01) != tail_factors(VolatilityFit(), 0.01)
+
+
+def test_smearing_removes_most_of_the_level_bias():
+    # Jensen: the shift of log_squares grows with the swings of the variance.
+    sim = ZeroMean(volatility=GARCHVol(), distribution=StudentsT(seed=3))
+    data = sim.simulate([0.05, 0.1, 0.85, 6], 1500)
+    y, true = data["data"].to_numpy(), data["volatility"].to_numpy()[-250:] ** 2
+    smeared, fits = ThetaVol().one_step_variance(y, 250)
+    naive = ThetaVol()
+    naive.calibration_days = 10**9  # forces the log_squares shift
+    old, _ = naive.one_step_variance(y, 250)
+    assert abs(np.mean(smeared / true) - 1) < abs(np.mean(old / true) - 1) / 2
+    assert (
+        qlike_pointwise(y[-250:], smeared).mean()
+        < qlike_pointwise(y[-250:], old).mean()
+    )
+    assert all("c" in f.params for f in fits)

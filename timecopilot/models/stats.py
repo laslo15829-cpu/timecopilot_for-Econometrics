@@ -1036,10 +1036,7 @@ class AutoGARCH(VolatilityForecaster):
             raise RuntimeError("no GARCH candidate converged")
         self.selected_ = best_spec
         spec = self.selected_spec_
-        self._last_params = {
-            **dict(best_res.params),
-            **_markers(spec["vol"], spec["dist"], spec["power"]),
-        }
+        self._last_fit = _arch_fit(best_res, spec)
         fcst = best_res.forecast(
             horizon=h,
             method=_forecast_method(spec["vol"], spec["power"], h, "analytic"),

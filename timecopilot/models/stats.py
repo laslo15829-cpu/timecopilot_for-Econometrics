@@ -5,6 +5,7 @@ from multiprocessing import current_process
 import numpy as np
 import pandas as pd
 from arch import arch_model
+from arch import univariate as arch_univariate
 from statsforecast import StatsForecast
 from statsforecast.models import (
     _TS as StatsForecastModel,
@@ -51,6 +52,7 @@ from .utils.forecaster import (
     VolatilityFit,
     VolatilityForecaster,
     get_seasonality,
+    log_squares,
 )
 
 os.environ["NIXTLA_ID_AS_COL"] = "true"
@@ -954,14 +956,104 @@ class FIGARCH(GARCH):
         super().__init__(vol="FIGARCH", dist=dist, alias=alias, **kwargs)
 
 
-class EWMA(VolatilityForecaster):
+class HARCH(GARCH):
+    """HARCH (Muller et al., 1997): the variance depends on the averages of
+    squared returns over 1, 5 and 22 days (arch's HARCH process)."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self,
+        lags: list[int] | None = None,
+        dist: str = "t",
+        alias: str = "HARCH",
+        **kwargs,
+    ):
+        super().__init__(
+            vol="HARCH", p=lags or [1, 5, 22], dist=dist, alias=alias, **kwargs
+        )
+
+
+# arch distribution class of each `dist` name of arch_model.
+_ARCH_DISTS = {
+    "normal": arch_univariate.Normal,
+    "t": arch_univariate.StudentsT,
+    "skewt": arch_univariate.SkewStudent,
+    "ged": arch_univariate.GeneralizedError,
+}
+
+
+class ArchVolatility(VolatilityForecaster):
+    """A volatility process of `arch` that arch_model cannot build by name
+    (EWMAVariance, RiskMetrics2006, MIDASHyperbolic, ConstantVariance), with
+    a zero mean. Subclasses only say which process, and its persistence."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, dist: str, alias: str):
+        """
+        Args:
+            dist (str): Innovations: "normal", "t", "skewt", "ged".
+            alias (str): Name of the forecast column.
+        """
+        self.dist = dist
+        self.alias = alias
+
+    estimated = True
+    """False for a process with nothing to estimate (EWMA, RiskMetrics2006):
+    its one-day-ahead forecasts are then the recursion over the whole sample,
+    each using only the returns before its day."""
+
+    def _process(self):
+        """The arch volatility process."""
+        raise NotImplementedError
+
+    def _model(self, y: np.ndarray):
+        return arch_univariate.ZeroMean(
+            y,
+            volatility=self._process(),
+            distribution=_ARCH_DISTS[self.dist](),
+            rescale=False,
+        )
+
+    def _persistence(self, params: dict) -> float:
+        return float("nan")
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        res = self._model(y).fit(disp="off", show_warning=False)
+        if res.convergence_flag != 0:
+            raise RuntimeError(f"{self.alias} estimation did not converge")
+        params = {k: float(v) for k, v in res.params.items()} or self._fixed_params()
+        self._last_fit = VolatilityFit(
+            params=params, dist=self.dist, persistence=self._persistence(params)
+        )
+        return res.forecast(horizon=h, reindex=False).variance.to_numpy()[-1]
+
+    def one_step_variance(self, y, n_test):
+        if self.estimated:
+            return super().one_step_variance(y, n_test)
+        y = np.asarray(y, dtype=float)
+        res = self._model(y).fit(disp="off", show_warning=False)
+        sigma2 = np.asarray(res.conditional_volatility) ** 2
+        fit = VolatilityFit(
+            params=self._fixed_params(), dist=self.dist, persistence=1.0
+        )
+        return sigma2[-n_test:], [fit] * n_test
+
+    def _fixed_params(self) -> dict:
+        """The set parameters of a process with nothing to estimate."""
+        return {}
+
+
+class EWMA(ArchVolatility):
     """
-    RiskMetrics exponentially weighted moving average of squared returns.
-    Baseline for the variance target, like SeasonalNaive for the mean.
-    `y` must already hold returns (preferably x100).
+    RiskMetrics (1994) exponentially weighted moving average of squared
+    returns (arch's EWMAVariance). Baseline for the variance target, like
+    SeasonalNaive for the mean. Nothing is estimated: lam is fixed.
     """
 
     supported_targets = frozenset({"variance"})
+    estimated = False
 
     def __init__(self, lam: float = 0.94, alias: str = "EWMA"):
         """
@@ -969,31 +1061,79 @@ class EWMA(VolatilityForecaster):
             lam (float): Decay factor, between 0 and 1 (0.94 for daily data).
             alias (str): Name of the forecast column.
         """
+        super().__init__(dist="normal", alias=alias)
         self.lam = lam
-        self.alias = alias
 
-    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
-        sigma2 = np.var(y[:30], ddof=1)
-        for r in y:
-            sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
-        self._last_fit = self._fit()
-        return np.full(h, sigma2)
+    def _process(self):
+        return arch_univariate.EWMAVariance(lam=self.lam)
 
-    def _fit(self) -> VolatilityFit:
-        params = {"alpha[1]": 1 - self.lam, "beta[1]": self.lam}
-        return VolatilityFit(params=params, dist="normal", persistence=1.0)
+    def _fixed_params(self) -> dict:
+        return {"lam": self.lam}
 
-    def one_step_variance(self, y, n_test):
-        """The EWMA recursion itself: nothing to estimate."""
-        y = np.asarray(y, dtype=float)
-        split = len(y) - n_test
-        sigma2 = np.var(y[:30], ddof=1)
-        out = np.empty(n_test)
-        for t, r in enumerate(y[:-1]):
-            sigma2 = self.lam * sigma2 + (1 - self.lam) * r**2
-            if t + 1 >= split:
-                out[t + 1 - split] = sigma2
-        return out, [self._fit()] * n_test
+    def _persistence(self, params: dict) -> float:
+        return 1.0
+
+
+class RiskMetrics2006(ArchVolatility):
+    """RiskMetrics 2006 (Zumbach): a mix of EWMAs with decays from 4 to 512
+    days (arch's RiskMetrics2006). Nothing is estimated."""
+
+    supported_targets = frozenset({"variance"})
+    estimated = False
+
+    def __init__(self, alias: str = "RiskMetrics2006"):
+        super().__init__(dist="normal", alias=alias)
+
+    def _process(self):
+        return arch_univariate.RiskMetrics2006()
+
+    def _fixed_params(self) -> dict:
+        """arch's settings of the process (Zumbach, 2006), read from it."""
+        process = self._process()
+        return {k: float(getattr(process, k)) for k in ("tau0", "tau1", "kmax", "rho")}
+
+    def _persistence(self, params: dict) -> float:
+        return 1.0
+
+
+class MIDASHyperbolic(ArchVolatility):
+    """MIDAS with hyperbolic weights (Ghysels et al.; arch's MIDASHyperbolic):
+    slowly decaying weights on past squared returns, long memory with few
+    parameters. Persistence = alpha + gamma / 2 (the weights sum to 1)."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, m: int = 22, dist: str = "t", alias: str = "MIDASHyperbolic"):
+        """
+        Args:
+            m (int): Number of lagged returns in the weights.
+            dist (str): Innovations: "normal", "t", "skewt", "ged".
+            alias (str): Name of the forecast column.
+        """
+        super().__init__(dist=dist, alias=alias)
+        self.m = m
+
+    def _process(self):
+        return arch_univariate.MIDASHyperbolic(m=self.m)
+
+    def _persistence(self, params: dict) -> float:
+        return params.get("alpha", 0.0) + params.get("gamma", 0.0) / 2
+
+
+class ConstantVariance(ArchVolatility):
+    """Constant variance estimated by maximum likelihood (arch's
+    ConstantVariance): the simplest benchmark, no volatility dynamics."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, dist: str = "t", alias: str = "ConstantVariance"):
+        super().__init__(dist=dist, alias=alias)
+
+    def _persistence(self, params: dict) -> float:
+        return 0.0
+
+    def _process(self):
+        return arch_univariate.ConstantVariance()
 
 
 class AutoGARCH(VolatilityForecaster):
@@ -1097,6 +1237,48 @@ class AutoGARCH(VolatilityForecaster):
         chosen = GARCH(**self.selected_spec_, simulations=self.simulations)
         self.__dict__.update(saved)
         return chosen.one_step_variance(y, n_test)
+
+
+LOG_CHI2_MEAN = float(np.log(2) + np.euler_gamma)
+"""-E[log(eps**2)] for a standard normal eps: log 2 + Euler's gamma."""
+
+
+class StochVol(VolatilityForecaster):
+    """Stochastic volatility: log(sigma**2) follows an AR(1).
+
+    Quasi-maximum likelihood on log(y**2) with the Kalman filter of
+    statsmodels (Harvey, Ruiz and Shephard, 1994). No innovation law is
+    estimated (the VaR uses the normal law). Persistence = the AR coefficient.
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, alias: str = "StochVol"):
+        """
+        Args:
+            alias (str): Name of the forecast column.
+        """
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        from statsmodels.tsa.statespace.structural import UnobservedComponents
+
+        # log(y**2) = log(sigma**2) + log(eps**2), and E[log(eps**2)] is
+        # -LOG_CHI2_MEAN for a normal eps: the textbook QML measurement equation.
+        z, _ = log_squares(y)
+        model = UnobservedComponents(z, "deterministic constant", autoregressive=1)
+        res = model.fit(disp=False)
+        names = list(model.param_names)
+        params = {k: float(v) for k, v in zip(names, res.params, strict=True)}
+        self._last_fit = VolatilityFit(
+            params=params, dist="normal", persistence=params["ar.L1"]
+        )
+        # E[sigma**2] = exp(mean + var / 2) for a normal log(sigma**2), with
+        # var the forecast variance of the state (without the noise log(eps**2)).
+        fcst = res.get_forecast(h)
+        state_var = np.asarray(fcst.var_pred_mean) - params["sigma2.irregular"]
+        log_sigma2 = np.asarray(fcst.predicted_mean) + LOG_CHI2_MEAN
+        return np.exp(log_sigma2 + np.maximum(state_var, 0.0) / 2)
 
 
 class HistoricAverage(Forecaster):

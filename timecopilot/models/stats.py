@@ -1051,11 +1051,21 @@ class AutoGARCH(VolatilityForecaster):
 
     def one_step_variance(self, y, n_test):
         """Selected and estimated once on y[:-n_test], then the arch filter
-        of the selected specification, parameters fixed."""
+        of the selected specification, parameters fixed.
+
+        The selection made by a previous forecast (selected_, selected_spec_)
+        is restored afterwards: the test period does not overwrite it.
+        """
+        saved = {
+            k: getattr(self, k)
+            for k in ("selected_", "selected_spec_")
+            if hasattr(self, k)
+        }
         y = np.asarray(y, dtype=float)
         self._forecast_variance(y[:-n_test], 1)
-        fit = self._last_fit
-        return _arch_one_step(y, n_test, self.selected_spec_, fit), fit
+        fit, spec = self._last_fit, self.selected_spec_
+        self.__dict__.update(saved)
+        return _arch_one_step(y, n_test, spec, fit), fit
 
 
 class HistoricAverage(Forecaster):

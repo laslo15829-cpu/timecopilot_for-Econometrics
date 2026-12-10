@@ -121,8 +121,8 @@ class VolatilityForecaster(Forecaster):
             except Exception:
                 # Fallback: the sample variance of the returns, flat over h.
                 variance = np.full(h, np.var(y, ddof=1))
-                self._last_params = {}  # new: no parameters for the fallback
-            self.fitted_params_[uid] = self._last_params  # new
+                fit = VolatilityFit()
+            self.fits_[uid] = fit
             last_ds = pd.Timestamp(series["ds"].iloc[-1])
             out.append(
                 pd.DataFrame(

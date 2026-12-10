@@ -78,7 +78,7 @@ def test_analyze_with_variance_target():
         "GARCH-VaR-99",
         "GARCH-ES-99",
     ]
-    assert result.fitted_params
+    assert result.fits
     assert result.output.model_comparison.startswith("QLIKE of 250 one-day-ahead")
     assert "Model Confidence Set" in result.output.model_comparison
     assert "Model Confidence Set" in calls["returns"]["cross_validation_tool"]

@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 import numpy as np
@@ -15,6 +16,7 @@ from foundationforecast.core.forecaster import (
 __all__ = [
     "Forecaster",
     "QuantileConverter",
+    "VolatilityFit",
     "VolatilityForecaster",
     "_DataProcessor",
     "get_seasonality",
@@ -65,20 +67,73 @@ class Forecaster(_Forecaster):
         return maybe_infer_freq(df, freq)
 
 
+@dataclass
+class VolatilityFit:
+    """What a variance model estimated on one series.
+
+    This is the whole contract between the variance models and the evaluation
+    layer: the evaluation reads these three fields and nothing else.
+    """
+
+    params: dict[str, float] = field(default_factory=dict)
+    """Estimated parameters, numbers only (empty for the fallback)."""
+    dist: str = "normal"
+    """Innovation law: "normal", "t", "skewt" or "ged"."""
+    persistence: float = float("nan")
+    """How long a variance shock lasts (nan when there is no simple formula)."""
+
+
 class VolatilityForecaster(Forecaster):
     """Base for the models that forecast the conditional variance of returns.
 
     `df["y"]` must already hold returns (preferably in percent). Subclasses
-    only implement `_forecast_variance(y, h)`: the estimation and forecast for
-    one series. This class handles everything they share: the target tag, the
-    loop over the series, the future dates and the fallback.
+    implement `_forecast_variance(y, h)`, the estimation and forecast for one
+    series, and set `self._last_fit` there. They may override
+    `one_step_variance` when they have nothing to re-estimate (EWMA). This
+    class handles everything
+    they share: the target tag, the loop over the series, the future dates,
+    the fallback and the fits per series (`fits_`).
     """
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"variance"})
 
     def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
-        """Return the `h` forecast variances of one series of returns `y`."""
+        """Return the `h` forecast variances of one series of returns `y`,
+        and set `self._last_fit`."""
         raise NotImplementedError
+
+    def one_step_variance(
+        self, y: np.ndarray, n_test: int
+    ) -> tuple[np.ndarray, list[VolatilityFit]]:
+        """One-day-ahead variance forecasts of the last `n_test` returns of `y`.
+
+        Rolling scheme: for each test day, the model is re-estimated on the
+        `len(y) - n_test` returns just before it, then forecasts one day ahead.
+        A failed estimation falls back, for that day, to the sample variance
+        of the window and an empty fit, as in `forecast`.
+
+        Returns:
+            The `n_test` forecasts, and the fit used for each of them.
+        """
+        y = np.asarray(y, dtype=float)
+        window = len(y) - n_test
+        out, fits = np.empty(n_test), []
+        for i in range(n_test):
+            sample = y[i : window + i]
+            try:
+                out[i] = float(self._forecast_variance(sample, 1)[0])
+                if not np.isfinite(out[i]):
+                    raise RuntimeError("invalid variance forecast")
+                fits.append(self._last_fit)
+            except Exception:
+                out[i] = np.var(sample, ddof=1)
+                fits.append(VolatilityFit())
+        return out, fits
+
+    @property
+    def fitted_params_(self) -> dict:
+        """Estimated parameters per series (see `fits_` for the full fits)."""
+        return {uid: fit.params for uid, fit in self.fits_.items()}
 
     def forecast(
         self,
@@ -110,19 +165,19 @@ class VolatilityForecaster(Forecaster):
         offset = pd.tseries.frequencies.to_offset(inferred_freq)
         df = maybe_convert_col_to_datetime(df, "ds").sort_values(["unique_id", "ds"])
         out = []
-        self.fitted_params_ = {}  # new
+        self.fits_: dict = {}
         for uid, series in df.groupby("unique_id", sort=False):
             y = series["y"].to_numpy(dtype=float)
-            self._last_params = {}  # new
             try:
                 variance = np.asarray(self._forecast_variance(y, h), dtype=float)
                 if variance.shape != (h,) or not np.all(np.isfinite(variance)):
                     raise RuntimeError("invalid variance forecast")
+                fit = self._last_fit
             except Exception:
                 # Fallback: the sample variance of the returns, flat over h.
                 variance = np.full(h, np.var(y, ddof=1))
-                self._last_params = {}  # new: no parameters for the fallback
-            self.fitted_params_[uid] = self._last_params  # new
+                fit = VolatilityFit()
+            self.fits_[uid] = fit
             last_ds = pd.Timestamp(series["ds"].iloc[-1])
             out.append(
                 pd.DataFrame(

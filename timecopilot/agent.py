@@ -35,7 +35,8 @@ from tsfeatures import (
 )
 from tsfeatures.tsfeatures import _get_feats
 
-from .forecaster import Forecaster, TimeCopilotForecaster
+from .evaluation import TARGETS, get_target
+from .forecaster import Forecaster
 from .models.adapters.sktime import SKTimeAdapter
 from .models.prophet import Prophet
 from .models.stats import (
@@ -60,18 +61,6 @@ from .models.stats import (
     ZeroModel,
 )
 from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
-from .utils.volatility import (
-    add_risk_columns,
-    backtest_summary,
-    describe_params,
-    dm_summary,
-    factual_text,
-    mcs_summary,
-    one_step_cv,
-    price_warning,
-    var_backtest,
-    variance_diagnostics,
-)
 
 DEFAULT_MODELS: list[Forecaster] = [
     ADIDA(),
@@ -120,6 +109,17 @@ forecasts their conditional variance. This overrides the system prompt:
 - model_details and forecast_analysis: one short factual sentence each. No
   speculation about causes or market regimes.
 """
+
+# What the LLM is told on top of the system prompt, per target ("" for none).
+TARGET_INSTRUCTIONS: dict[str, str] = {"mean": "", "variance": VARIANCE_INSTRUCTIONS}
+QUERY_NOTES: dict[str, str] = {
+    "mean": "",
+    "variance": (
+        "\nTarget: VARIANCE. eval_df holds QLIKE (lower is better), "
+        "not MASE; the baseline is EWMA. Quote only numbers present "
+        "in these tables."
+    ),
+}
 
 TSFEATURES: dict[str, Callable] = {
     "acf_features": acf_features,
@@ -210,8 +210,8 @@ class ForecastAgentOutput(BaseModel):
     ) -> None:
         """Pretty print the forecast results using rich formatting."""
         console = console or Console()
-        baseline = "EWMA" if target == "variance" else "Seasonal Naive"
-        metric = "QLIKE" if target == "variance" else "MASE"
+        spec = get_target(target)
+        baseline, metric = spec.baseline, spec.metric
 
         # Create header with title and overview
         header = Panel(
@@ -443,36 +443,6 @@ def _sources(ctx) -> str:
     )
 
 
-def _mean_factual_text(result) -> dict[str, str]:
-    """Factual text for the mean target, built only from the numbers."""
-    out = {}
-    if result.features_df is not None and not result.features_df.empty:
-        out["tsfeatures_analysis"] = "\n".join(
-            f"{uid}: " + ", ".join(f"{k}={v:.4g}" for k, v in row.items())
-            for uid, row in result.features_df.iterrows()
-        )
-    if result.eval_df is not None:
-        scores = result.eval_df.drop(columns="metric").iloc[0].sort_values()
-        model = result.output.selected_model
-        values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
-        out["model_comparison"] = (
-            f"MASE (lower is better): {values}. Lowest: {scores.index[0]}."
-        )
-        out["reason_for_selection"] = (
-            f"{model} has a MASE of {scores[model]:.4f}, against "
-            f"{scores['SeasonalNaive']:.4f} for the SeasonalNaive baseline."
-        )
-    if result.anomalies_df is not None:
-        n = len(result.anomalies_df)
-        out["anomaly_analysis"] = "; ".join(
-            f"{c.removesuffix('-anomaly')}: {int(result.anomalies_df[c].sum())} "
-            f"anomalies out of {n} points"
-            for c in result.anomalies_df.columns
-            if c.endswith("-anomaly")
-        )
-    return out
-
-
 def _transform_eval_to_text(eval_df: pd.DataFrame, models: list[str]) -> str:
     output = ", ".join([f"{model}: {eval_df[model].iloc[0]}" for model in models])
     return output
@@ -601,16 +571,16 @@ class TimeCopilot:
             adapted = SKTimeAdapter(f, alias=alias)
             combined_forecasters.append(adapted)
         forecasters = combined_forecasters
-        self.forecasters = {
-            f.alias: f for f in forecasters if "mean" in f.supported_targets
-        }
-        if "SeasonalNaive" not in self.forecasters:
-            self.forecasters["SeasonalNaive"] = SeasonalNaive()
-        self.variance_forecasters = {
-            f.alias: f for f in forecasters if "variance" in f.supported_targets
-        }
-        if "EWMA" not in self.variance_forecasters:
-            self.variance_forecasters["EWMA"] = EWMA()
+        # One zoo, one dictionary per target: a model is in every target it
+        # declares in supported_targets. The baseline of each target is added.
+        self.models_by_target: dict[str, dict[str, Forecaster]] = {}
+        for name, spec in TARGETS.items():
+            models = {f.alias: f for f in forecasters if name in f.supported_targets}
+            if spec.baseline not in models:
+                models[spec.baseline] = spec.make_baseline()
+            self.models_by_target[name] = models
+        self.forecasters = self.models_by_target["mean"]
+        self.variance_forecasters = self.models_by_target["variance"]
         self.system_prompt = f"""
         You're a forecasting expert. You will be given a time series 
         as a list of numbers and your task is to determine the best model for it. 
@@ -1086,13 +1056,7 @@ class TimeCopilot:
                     _transform_anomalies_to_text(self.anomalies_df),
                 ]
             )
-            if ctx.deps.target == "variance":
-                output += (
-                    "\nTarget: VARIANCE. eval_df holds QLIKE (lower is better), "
-                    "not MASE; the baseline is EWMA. Quote only numbers present "
-                    "in these tables."
-                )
-            return output
+            return output + QUERY_NOTES[ctx.deps.target]
 
         @self.query_agent.output_validator
         async def check_numbers(ctx: RunContext[ExperimentDataset], answer: str) -> str:
@@ -1154,23 +1118,13 @@ class TimeCopilot:
                 p-values of the ARCH-LM, Ljung-Box (y and y**2), ADF, KPSS and
                 Jarque-Bera tests, one line per series.
             """
-            if ctx.deps.target != "variance":
+            spec = get_target(ctx.deps.target)
+            if spec.diagnose is None:
                 raise ModelRetry(
                     "variance_diagnostics_tool is only for the variance target."
                 )
-            lines, rows = [], {}
-            for uid, series in ctx.deps.df.groupby("unique_id"):
-                pvalues = variance_diagnostics(series["y"])
-                rows[uid] = pvalues
-                tests = ", ".join(f"{k} p={v:.3g}" for k, v in pvalues.items())
-                lines.append(f"{uid}: {tests}")
-            self.features_df = pd.DataFrame.from_dict(rows, orient="index")
-            self.features_df = self.features_df.rename_axis("unique_id")
-            return (
-                "Null hypotheses: arch_lm no ARCH effect; ljungbox_y and "
-                "ljungbox_y2 no autocorrelation of y and y**2; adf unit root; "
-                "kpss stationarity; jarque_bera normality.\n" + "\n".join(lines)
-            )
+            self.features_df, text = spec.diagnose(ctx.deps.df)
+            return text
 
         @self.forecasting_agent.tool
         async def cross_validation_tool(
@@ -1186,50 +1140,14 @@ class TimeCopilot:
             Returns:
                 Text representation of evaluation metrics for the models.
             """
-            callable_models = []
-            available = self._models_for(ctx.deps.target)
-            baseline = "EWMA" if ctx.deps.target == "variance" else "SeasonalNaive"
-            if baseline not in models:
-                models = [*models, baseline]  # the baseline is always measured
-            for str_model in models:
-                if str_model not in available:
-                    raise ModelRetry(
-                        f"Model {str_model} is not available. Available models are: "
-                        f"{', '.join(available.keys())}"
-                    )
-                callable_models.append(available[str_model])
-            forecaster = TimeCopilotForecaster(models=callable_models)
-            shortest = int(ctx.deps.df.groupby("unique_id").size().min())
-            n_test = min(250, shortest - 250)
-            one_step = ctx.deps.target == "variance" and n_test >= 50
-            if one_step:
-                fcst_cv = one_step_cv(ctx.deps.df, callable_models, n_test)
-            else:
-                fcst_cv = forecaster.cross_validation(
-                    df=ctx.deps.df,
-                    h=ctx.deps.h,
-                    freq=ctx.deps.freq,
-                )
-            eval_df = ctx.deps.evaluate_forecast_df(
-                forecast_df=fcst_cv,
-                models=[model.alias for model in callable_models],
-            )
-            eval_df = eval_df.groupby(
-                ["metric"],
-                as_index=False,
-            ).mean(numeric_only=True)
-            self.eval_df = eval_df
+            spec = get_target(ctx.deps.target)
+            if spec.baseline not in models:
+                models = [*models, spec.baseline]  # the baseline is always measured
+            callable_models = self._pick_models(ctx.deps.target, models)
+            self.eval_df, self.cv_df, note = spec.compare(ctx.deps, callable_models)
             self.eval_forecasters = models
-            text = _transform_eval_to_text(eval_df, models)
-            self.cv_df = fcst_cv if one_step else None
-            if one_step:
-                text = (
-                    f"QLIKE of {n_test} one-day-ahead forecasts: {text}\n"
-                    + dm_summary(fcst_cv, eval_df, models)
-                    + "\n"
-                    + mcs_summary(fcst_cv, models)
-                )
-            return text
+            text = _transform_eval_to_text(self.eval_df, models)
+            return f"{text}\n{note}" if note else text
 
         @self.forecasting_agent.tool
         async def forecast_tool(
@@ -1244,27 +1162,11 @@ class TimeCopilot:
             Returns:
                 Text representation of the generated forecast.
             """
-            available = self._models_for(ctx.deps.target)
-            if model not in available:
-                raise ModelRetry(
-                    f"Model {model} is not available. Available models are: "
-                    f"{', '.join(available.keys())}"
-                )
-            callable_model = available[model]
-            forecaster = TimeCopilotForecaster(models=[callable_model])
-            fcst_df = forecaster.forecast(
-                df=ctx.deps.df,
-                h=ctx.deps.h,
-                freq=ctx.deps.freq,
-            )
-            if ctx.deps.target == "variance":
-                params = callable_model.fitted_params_
-                fcst_df = add_risk_columns(fcst_df, model, params, alpha=0.01)
-                self.fitted_params = params
-                self.fcst_df = fcst_df
-                return _transform_fcst_to_text(fcst_df) + "\n" + describe_params(params)
-            self.fcst_df = fcst_df
-            return _transform_fcst_to_text(fcst_df)
+            spec = get_target(ctx.deps.target)
+            (callable_model,) = self._pick_models(ctx.deps.target, [model])
+            self.fcst_df, self.fits, note = spec.forecast(ctx.deps, callable_model)
+            text = _transform_fcst_to_text(self.fcst_df)
+            return f"{text}\n{note}" if note else text
 
         @self.forecasting_agent.tool
         async def detect_anomalies_tool(
@@ -1279,52 +1181,10 @@ class TimeCopilot:
                 model: The model to use for anomaly detection
                 level: Confidence level for anomaly detection (default: 95)
             """
-            if ctx.deps.target == "variance":
-                if model not in self.variance_forecasters:
-                    raise ModelRetry(
-                        f"Model {model} is not available. Available models are: "
-                        f"{', '.join(self.variance_forecasters)}"
-                    )
-                shortest = int(ctx.deps.df.groupby("unique_id").size().min())
-                n_test = min(250, shortest - 250)
-                if n_test < 50:
-                    return "Series too short for a VaR backtest (need 300 days)."
-                alpha = 1 - level / 100
-                self.anomalies_df = var_backtest(
-                    ctx.deps.df, self.variance_forecasters[model], n_test, alpha
-                )
-                return backtest_summary(self.anomalies_df, model, alpha)
-            callable_model = self.forecasters[model]
-            anomalies_df = callable_model.detect_anomalies(
-                df=ctx.deps.df,
-                freq=ctx.deps.freq,
-                level=level,
-            )
-            self.anomalies_df = anomalies_df
-
-            # Transform to text for the agent
-            anomaly_count = anomalies_df[f"{model}-anomaly"].sum()
-            total_points = len(anomalies_df)
-            anomaly_rate = (
-                (anomaly_count / total_points) * 100 if total_points > 0 else 0
-            )
-
-            output = (
-                f"Anomaly detection completed using {model} model. "
-                f"Found {anomaly_count} anomalies out of {total_points} data points "
-                f"({anomaly_rate:.1f}% anomaly rate) at {level}% confidence level. "
-                f"Anomalies are flagged in the '{model}-anomaly' column."
-            )
-
-            if anomaly_count > 0:
-                # Add details about detected anomalies
-                anomalies = anomalies_df[anomalies_df[f"{model}-anomaly"]]
-                timestamps = list(anomalies["ds"].dt.strftime("%Y-%m-%d").head(10))
-                output += f" Anomalies detected at timestamps: {timestamps}"
-                if len(anomalies) > 10:
-                    output += f" and {len(anomalies) - 10} more."
-
-            return output
+            spec = get_target(ctx.deps.target)
+            (callable_model,) = self._pick_models(ctx.deps.target, [model])
+            self.anomalies_df, text = spec.detect(ctx.deps, callable_model, level)
+            return text
 
         @self.forecasting_agent.output_validator
         async def validate_best_model(
@@ -1344,9 +1204,8 @@ class TimeCopilot:
             fcst_df = getattr(self, "fcst_df", None)
             if fcst_df is None or model not in fcst_df.columns:
                 raise ModelRetry(f"Call forecast_tool with model={model!r} first.")
-            variance = ctx.deps.target == "variance"
-            baseline = "EWMA" if variance else "SeasonalNaive"
-            metric = "QLIKE" if variance else "MASE"
+            spec = get_target(ctx.deps.target)
+            baseline, metric = spec.baseline, spec.metric
             # computed from the scores, never taken from the LLM
             output.is_better_than_seasonal_naive = bool(
                 scores[model] < scores[baseline]
@@ -1384,7 +1243,7 @@ class TimeCopilot:
         "eval_df",
         "features_df",
         "anomalies_df",
-        "fitted_params",
+        "fits",
         "cv_df",
         "eval_forecasters",
     )
@@ -1394,10 +1253,42 @@ class TimeCopilot:
         for name in self._RUN_STATE:
             setattr(self, name, None)
 
-    def _models_for(self, target: str) -> dict[str, Forecaster]:
-        if target == "variance":
-            return self.variance_forecasters
-        return self.forecasters
+    def _pick_models(self, target: str, names: list[str]) -> list[Forecaster]:
+        """The models of the target named by the LLM; ModelRetry if unknown."""
+        available = self.models_by_target[target]
+        for name in names:
+            if name not in available:
+                raise ModelRetry(
+                    f"Model {name} is not available. Available models are: "
+                    f"{', '.join(available.keys())}"
+                )
+        return [available[name] for name in names]
+
+    def _prepare_prompt(self, query: str | None) -> str | None:
+        """Add the target's instructions and input warning to the user prompt."""
+        spec = get_target(self.dataset.target)
+        extra = TARGET_INSTRUCTIONS[spec.name].format(
+            models=", ".join(self.models_by_target[spec.name])
+        )
+        warning = spec.check_input(self.dataset.df)
+        if warning:
+            warnings.warn(warning, stacklevel=3)
+            extra += "\n" + warning
+        if extra:
+            query = (query or "complete system prompt") + extra
+        self._reset_run_state()
+        return query
+
+    def _finish(self, result):
+        """Attach the tables of the run, and replace the LLM's free text with
+        factual text built from the numbers (see the target's factual_text)."""
+        for name in self._RUN_STATE:
+            if name != "eval_forecasters":
+                setattr(result, name, getattr(self, name, None))
+        texts = get_target(self.dataset.target).factual_text(result)
+        for field, text in texts.items():
+            setattr(result.output, field, text)
+        return result
 
     def _should_rerun_workflow(self, h: int | None, freq: str | None) -> bool:
         """Check if parameters have changed and workflow should be re-run."""
@@ -1564,8 +1455,8 @@ class TimeCopilot:
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
-        if target not in (None, "mean", "variance"):
-            raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
+        if target is not None:
+            get_target(target)  # ValueError if unknown
         self.dataset = experiment_dataset_parser.parse(
             df,
             freq,
@@ -1574,34 +1465,12 @@ class TimeCopilot:
             query,
             target,
         )
-        target = self.dataset.target
-        query = query if query else "complete system prompt"
-        if target == "variance":
-            query += VARIANCE_INSTRUCTIONS.format(
-                models=", ".join(self.variance_forecasters)
-            )
-            warning = price_warning(self.dataset.df)
-            if warning:
-                warnings.warn(warning, stacklevel=2)
-                query += "\n" + warning
-        self._reset_run_state()
+        query = self._prepare_prompt(query or "complete system prompt")
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,
         )
-        result.fcst_df = getattr(self, "fcst_df", None)
-        result.eval_df = getattr(self, "eval_df", None)
-        result.features_df = getattr(self, "features_df", None)
-        result.anomalies_df = getattr(self, "anomalies_df", None)
-        result.fitted_params = getattr(self, "fitted_params", None)
-        result.cv_df = getattr(self, "cv_df", None)
-        if self.dataset.target == "variance":
-            texts = factual_text(result)
-        else:
-            texts = _mean_factual_text(result)
-        for field, text in texts.items():
-            setattr(result.output, field, text)
-        return result
+        return self._finish(result)
 
     def forecast(
         self,
@@ -1826,8 +1695,8 @@ class AsyncTimeCopilot(TimeCopilot):
         experiment_dataset_parser = ExperimentDatasetParser(
             model=self.forecasting_agent.model,
         )
-        if target not in (None, "mean", "variance"):
-            raise ValueError(f"target must be 'mean' or 'variance', not {target!r}")
+        if target is not None:
+            get_target(target)  # ValueError if unknown
         self.dataset = await experiment_dataset_parser.parse_async(
             df,
             freq,
@@ -1836,34 +1705,12 @@ class AsyncTimeCopilot(TimeCopilot):
             query,
             target,
         )
-        target = self.dataset.target
-        if target == "variance":
-            query = (query or "complete system prompt") + VARIANCE_INSTRUCTIONS.format(
-                models=", ".join(self.variance_forecasters)
-            )
-            warning = price_warning(self.dataset.df)
-            if warning:
-                warnings.warn(warning, stacklevel=2)
-                query += "\n" + warning
-        self._reset_run_state()
+        query = self._prepare_prompt(query)
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,
         )
-        # Attach dataframes if they exist (depends on workflow)
-        result.fcst_df = getattr(self, "fcst_df", None)
-        result.eval_df = getattr(self, "eval_df", None)
-        result.features_df = getattr(self, "features_df", None)
-        result.anomalies_df = getattr(self, "anomalies_df", None)
-        result.fitted_params = getattr(self, "fitted_params", None)
-        result.cv_df = getattr(self, "cv_df", None)
-        if self.dataset.target == "variance":
-            texts = factual_text(result)
-        else:
-            texts = _mean_factual_text(result)
-        for field, text in texts.items():
-            setattr(result.output, field, text)
-        return result
+        return self._finish(result)
 
     async def forecast(
         self,

@@ -21,7 +21,7 @@ from neuralforecast.common._base_model import BaseModel as NeuralForecastModel
 from neuralforecast.losses.pytorch import MAE, MQLoss
 from ray import tune
 
-from .utils.forecaster import Forecaster, QuantileConverter
+from .utils.forecaster import Forecaster, LogVarianceForecaster, QuantileConverter
 
 os.environ["NIXTLA_ID_AS_COL"] = "true"
 
@@ -605,3 +605,73 @@ class AutoPatchTST(Forecaster):
             qc=qc,
         )
         return fcst_df
+
+
+class AutoNHITSVol(LogVarianceForecaster):
+    """AutoNHITS on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoNHITSVol", context: int = 1024, **kwargs):
+        super().__init__(AutoNHITS(**kwargs), alias, context)
+
+
+class AutoNBEATSVol(LogVarianceForecaster):
+    """AutoNBEATS on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoNBEATSVol", context: int = 1024, **kwargs):
+        super().__init__(AutoNBEATS(**kwargs), alias, context)
+
+
+class AutoTFTVol(LogVarianceForecaster):
+    """AutoTFT on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoTFTVol", context: int = 1024, **kwargs):
+        super().__init__(AutoTFT(**kwargs), alias, context)
+
+
+class AutoDeepARVol(LogVarianceForecaster):
+    """AutoDeepAR on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoDeepARVol", context: int = 1024, **kwargs):
+        super().__init__(AutoDeepAR(**kwargs), alias, context)
+
+
+class AutoPatchTSTVol(LogVarianceForecaster):
+    """AutoPatchTST on log(r**2), for the variance target.
+
+    A global model: re-estimated day by day in the one-day-ahead comparison
+    (see `batch_one_step`), so it is slow on CPU.
+    """
+
+    supported_targets = frozenset({"variance"})
+    batch_one_step = False
+
+    def __init__(self, alias: str = "AutoPatchTSTVol", context: int = 1024, **kwargs):
+        super().__init__(AutoPatchTST(**kwargs), alias, context)

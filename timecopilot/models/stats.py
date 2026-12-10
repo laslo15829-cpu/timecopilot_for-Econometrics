@@ -46,6 +46,7 @@ from statsforecast.utils import ConformalIntervals
 
 from .utils.forecaster import (
     Forecaster,
+    LogVarianceForecaster,
     QuantileConverter,
     VolatilityFit,
     VolatilityForecaster,
@@ -1548,3 +1549,50 @@ class ZeroModel(Forecaster):
             quantiles=quantiles,
         )
         return fcst_df
+
+
+class AutoARIMAVol(LogVarianceForecaster):
+    """AutoARIMA on log(r**2), for the variance target."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, alias: str = "AutoARIMAVol", context: int = 1024, **kwargs):
+        super().__init__(AutoARIMA(**kwargs), alias, context)
+
+
+class AutoETSVol(LogVarianceForecaster):
+    """AutoETS on log(r**2), for the variance target."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, alias: str = "AutoETSVol", context: int = 1024, **kwargs):
+        super().__init__(AutoETS(**kwargs), alias, context)
+
+
+class AutoCESVol(LogVarianceForecaster):
+    """AutoCES on log(r**2), for the variance target."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, alias: str = "AutoCESVol", context: int = 1024, **kwargs):
+        super().__init__(AutoCES(**kwargs), alias, context)
+
+
+class ThetaVol(LogVarianceForecaster):
+    """Theta on log(r**2), for the variance target."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, alias: str = "ThetaVol", context: int = 1024, **kwargs):
+        super().__init__(Theta(**kwargs), alias, context)
+
+
+class DynamicOptimizedThetaVol(LogVarianceForecaster):
+    """DynamicOptimizedTheta on log(r**2), for the variance target."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self, alias: str = "DynamicOptimizedThetaVol", context: int = 1024, **kwargs
+    ):
+        super().__init__(DynamicOptimizedTheta(**kwargs), alias, context)

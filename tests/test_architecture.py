@@ -66,3 +66,8 @@ def test_variance_models_override_only_the_contract():
 
     for model in DEFAULT_VARIANCE_MODELS:
         assert isinstance(model, VolatilityForecaster)
+
+
+def test_every_target_has_a_report_and_keywords():
+    for spec in TARGETS.values():
+        assert callable(spec.report) and isinstance(spec.keywords, str)

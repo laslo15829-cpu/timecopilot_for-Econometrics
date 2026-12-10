@@ -26,6 +26,8 @@ from .measures import (
 
 BASELINE = "EWMA"
 METRIC = "QLIKE"
+KEYWORDS = r"(?i:volatilit|variance|garch|value.at.risk|expected.shortfall)|\bVaR\b"
+"""Words that name the variance target in a query (English or French)."""
 TEST_DAYS = 250
 """One-day-ahead forecasts used to compare and backtest the models."""
 ALPHA = 0.01

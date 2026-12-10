@@ -5,7 +5,7 @@ GIFT-Eval: it takes a dataset and models, and returns tables and factual
 text. It knows nothing of the agent or the LLM.
 """
 
-from .targets import TARGETS, TargetSpec, get_target
+from .targets import TARGETS, TargetSpec, get_target, target_from_text
 from .variance import plot as plot_volatility
 from .variance import report as volatility_report
 
@@ -13,6 +13,7 @@ __all__ = [
     "TARGETS",
     "TargetSpec",
     "get_target",
+    "target_from_text",
     "plot_volatility",
     "volatility_report",
 ]

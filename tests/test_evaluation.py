@@ -3,6 +3,7 @@ import pandas as pd
 from arch.univariate import GARCH as GARCHVol
 from arch.univariate import StudentsT, ZeroMean
 
+from timecopilot.evaluation import target_from_text
 from timecopilot.evaluation.measures import (
     add_risk_columns,
     christoffersen,
@@ -186,3 +187,30 @@ def test_target_priority():
     assert finalize("variance", "mean") == "mean"  # explicit wins
     assert finalize("volatility", None) == "mean"  # nonsense ignored
     assert finalize(None, None) == "mean"  # default
+
+
+def test_target_from_text():
+    assert target_from_text("Forecast the volatility of the CAC 40.") == "variance"
+    assert target_from_text("Quelle est la volatilité ?") == "variance"
+    assert target_from_text("Give me the 99% VaR") == "variance"
+    assert target_from_text("Fit a GARCH and the expected shortfall") == "variance"
+    assert target_from_text("Fit a VAR on these series") is None  # VAR, not VaR
+    assert target_from_text("Forecast sales for 12 months") is None
+    assert target_from_text(None) is None
+
+
+def test_target_keywords_beat_the_llm():
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2024-01-01", periods=300), "y": 0.0}
+    )
+
+    def finalize(llm_target, explicit, query):
+        params = DatasetParams(freq="B", h=5, seasonality=5, target=llm_target)
+        return ExperimentDatasetParser._finalize_params(
+            params, df, explicit, query
+        ).target
+
+    assert finalize("mean", None, "Forecast the volatility") == "variance"
+    assert finalize("mean", "mean", "Forecast the volatility") == "mean"  # explicit
+    assert finalize(" Variance ", None, "How risky is it?") == "variance"  # LLM
+    assert finalize(None, None, "Forecast sales") == "mean"

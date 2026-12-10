@@ -5,6 +5,7 @@ the dataset parser and the CLI never test the target name themselves: adding a
 target means adding one module (like mean.py or variance.py) and one entry here.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -31,6 +32,8 @@ class TargetSpec:
     factual_text: Callable
     report: Callable
     """Markdown report of a finished analysis, attached to the result."""
+    keywords: str
+    """Regex of the words that name this target in a query ("" for none)."""
 
 
 TARGETS: dict[str, TargetSpec] = {
@@ -47,6 +50,7 @@ TARGETS: dict[str, TargetSpec] = {
         detect=mean.detect,
         factual_text=mean.factual_text,
         report=mean.report,
+        keywords="",
     ),
     "variance": TargetSpec(
         name="variance",
@@ -61,6 +65,7 @@ TARGETS: dict[str, TargetSpec] = {
         detect=variance.detect,
         factual_text=variance.factual_text,
         report=variance.report,
+        keywords=variance.KEYWORDS,
     ),
 }
 
@@ -70,3 +75,16 @@ def get_target(name: str) -> TargetSpec:
     if name not in TARGETS:
         raise ValueError(f"target must be one of {list(TARGETS)}, not {name!r}")
     return TARGETS[name]
+
+
+def target_from_text(text: str | None) -> str | None:
+    """The target named in a free text, when exactly one target's keywords
+    appear in it; None otherwise (the LLM's reading is then used)."""
+    if not text:
+        return None
+    found = [
+        name
+        for name, spec in TARGETS.items()
+        if spec.keywords and re.search(spec.keywords, text)
+    ]
+    return found[0] if len(found) == 1 else None

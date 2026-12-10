@@ -3,22 +3,20 @@ import pandas as pd
 from arch.univariate import GARCH as GARCHVol
 from arch.univariate import StudentsT, ZeroMean
 
-from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
-from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
-from timecopilot.utils.volatility import (
+from timecopilot.evaluation.measures import (
     add_risk_columns,
     christoffersen,
     dm_summary,
-    factual_text,
     half_life,
     looks_like_prices,
     mcs_summary,
-    one_step_forecasts,
-    persistence,
-    price_warning,
     qlike_pointwise,
     variance_diagnostics,
 )
+from timecopilot.evaluation.variance import check_input, factual_text
+from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
+from timecopilot.models.utils.forecaster import VolatilityFit
+from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
 
 
 def _returns(n=1500, seed=0):
@@ -41,13 +39,14 @@ def test_price_warning_names_the_series():
             "y": np.r_[r, 100 * np.exp(np.cumsum(r / 100))],
         }
     )
-    warning = price_warning(df)
+    warning = check_input(df)
     assert "S_PX" in warning and "S_RET" not in warning
 
 
 def test_var_and_es_from_arch_laws():
     f = pd.DataFrame({"unique_id": ["a", "b"], "ds": ["2024-01-01"] * 2, "M": 1.0})
-    out = add_risk_columns(f, "M", {"b": {"nu": 5.07}}, alpha=0.01)
+    fits = {"b": VolatilityFit(params={"nu": 5.07}, dist="t")}
+    out = add_risk_columns(f, "M", fits, alpha=0.01)
     assert abs(out["M-VaR-99"].iloc[0] - 2.326) < 1e-3  # normal
     assert abs(out["M-ES-99"].iloc[0] - 2.665) < 1e-3
     assert out["M-ES-99"].iloc[1] > out["M-ES-99"].iloc[0]  # Student: fatter tail
@@ -63,16 +62,20 @@ def test_fitted_params_are_kept():
     )
     g = GARCH()
     g.forecast(df, h=5, freq="B")
-    p = g.fitted_params_["s"]
-    assert {"omega", "alpha[1]", "beta[1]", "nu"} <= set(p)
-    assert 0.9 < persistence(p) < 1 and half_life(persistence(p)) > 5
+    fit = g.fits_["s"]
+    assert {"omega", "alpha[1]", "beta[1]", "nu"} <= set(fit.params)
+    assert g.fitted_params_["s"] == fit.params and fit.dist == "t"
+    assert 0.9 < fit.persistence < 1 and half_life(fit.persistence) > 5
     e = EWMA()
     e.forecast(df, h=5, freq="B")
-    assert persistence(e.fitted_params_["s"]) == 1
+    assert e.fits_["s"].persistence == 1
     eg = GARCH(vol="EGARCH")
     eg.forecast(df, h=5, freq="B")
-    p = eg.fitted_params_["s"]
-    assert p["egarch"] == 1.0 and persistence(p) == p["beta[1]"]
+    fit = eg.fits_["s"]
+    assert fit.persistence == fit.params["beta[1]"]
+    ap = GARCH(vol="APARCH", o=1)
+    ap.forecast(df, h=1, freq="B")
+    assert np.isnan(ap.fits_["s"].persistence)  # no simple formula: n/a
 
 
 def test_factual_text_has_only_numbers():
@@ -85,13 +88,18 @@ def test_factual_text_has_only_numbers():
             "M": [1.0, 1.21],
         }
     )
-    params = {"s": {"omega": 0.05, "alpha[1]": 0.1, "beta[1]": 0.85}}
+    params = {
+        "s": VolatilityFit(
+            params={"omega": 0.05, "alpha[1]": 0.1, "beta[1]": 0.85},
+            persistence=0.95,
+        )
+    }
     result = SimpleNamespace(
         output=SimpleNamespace(selected_model="M"),
         features_df=None,
         eval_df=pd.DataFrame({"metric": ["qlike"], "M": [1.2], "EWMA": [1.3]}),
         fcst_df=add_risk_columns(fcst, "M", params, alpha=0.01),
-        fitted_params=params,
+        fits=params,
     )
     text = factual_text(result)
     assert text["model_comparison"] == (
@@ -101,23 +109,26 @@ def test_factual_text_has_only_numbers():
     assert "s 2024-01-02: sigma=1.1000, M-VaR-99=2.5590" in text["risk_analysis"]
 
 
-def test_one_step_forecasts_keep_the_parameters_fixed():
+def test_one_step_forecasts_reestimate_each_day():
     y = _returns(800)
-    g = GARCH()
-    f = one_step_forecasts(g, y, 100)
-    assert f.shape == (100,)
-    # the first forecast is the one-day forecast of the model fitted on y[:700]
+    f, fits = GARCH().one_step_variance(y, 100)
+    assert f.shape == (100,) and len(fits) == 100
+    # day i: GARCH re-estimated on the 700 returns just before it (rolling)
     assert np.isclose(f[0], GARCH()._forecast_variance(y[:700], 1)[0])
-    # then the GARCH(1,1) recursion with the same parameters
-    p = g._last_params
-    w, a, b = p["omega"], p["alpha[1]"], p["beta[1]"]
-    assert np.allclose(f[1:], w + a * y[700:799] ** 2 + b * f[:-1])
+    assert np.isclose(f[-1], GARCH()._forecast_variance(y[99:799], 1)[0])
+    assert fits[0].params != fits[-1].params
     # EWMA: the last forecast is the EWMA forecast made the day before
-    e = one_step_forecasts(EWMA(), y, 100)
+    e, _ = EWMA().one_step_variance(y, 100)
     assert np.isclose(e[-1], EWMA()._forecast_variance(y[:-1], 1)[0])
-    # AutoGARCH: forecasts with the specification chosen on y[:700]
+    # AutoGARCH: specification chosen once on y[:700], then re-estimated daily
     auto = AutoGARCH()
-    assert np.all(one_step_forecasts(auto, y, 100) > 0) and auto.selected_
+    assert np.all(auto.one_step_variance(y, 100)[0] > 0) and auto.selected_
+    # the selection made on the full sample is kept after the test period
+    full = AutoGARCH(vols=("GARCH", "GJR"), max_p=1, max_q=1, dists=("normal", "t"))
+    full._forecast_variance(y, 1)
+    chosen = (full.selected_, full.selected_spec_)
+    full.one_step_variance(y[:300], 100)
+    assert (full.selected_, full.selected_spec_) == chosen
 
 
 def _cv_and_eval():

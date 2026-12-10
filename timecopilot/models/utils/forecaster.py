@@ -118,6 +118,7 @@ class VolatilityForecaster(Forecaster):
                 variance = np.asarray(self._forecast_variance(y, h), dtype=float)
                 if variance.shape != (h,) or not np.all(np.isfinite(variance)):
                     raise RuntimeError("invalid variance forecast")
+                fit = self._last_fit
             except Exception:
                 # Fallback: the sample variance of the returns, flat over h.
                 variance = np.full(h, np.var(y, ddof=1))

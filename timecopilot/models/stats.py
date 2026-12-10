@@ -1019,9 +1019,9 @@ class AutoGARCH(VolatilityForecaster):
         for vol, p, q, dist in grid:
             if vol == "FIGARCH" and (p > 1 or q > 1):
                 continue  # arch: FIGARCH takes p and q in {0, 1}
-            spec = {**VOL_SPECS[vol], "p": p, "q": q, "dist": dist}
+            spec = {"mean": self.mean, **VOL_SPECS[vol], "p": p, "q": q, "dist": dist}
             try:
-                res = arch_model(y, mean=self.mean, rescale=False, **spec).fit(
+                res = arch_model(y, rescale=False, **spec).fit(
                     disp="off", show_warning=False
                 )
             except Exception:

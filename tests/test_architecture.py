@@ -71,3 +71,16 @@ def test_variance_models_override_only_the_contract():
 def test_every_target_has_a_report_and_keywords():
     for spec in TARGETS.values():
         assert callable(spec.report) and isinstance(spec.keywords, str)
+
+
+def test_agent_reads_target_text_from_the_table():
+    # instructions, query notes and plots come from TargetSpec, not from
+    # dictionaries keyed by target name in the agent
+    text = (ROOT / "agent.py").read_text()
+    for name in ["TARGET_INSTRUCTIONS", "QUERY_NOTES", "VARIANCE_INSTRUCTIONS"]:
+        assert name not in text
+    assert "variance_forecasters" not in text
+    for spec in TARGETS.values():
+        assert callable(spec.history) and callable(spec.plot)
+        assert isinstance(spec.instructions, str)
+        assert isinstance(spec.query_note, str)

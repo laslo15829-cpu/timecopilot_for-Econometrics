@@ -12,11 +12,22 @@ from .measures import check_no_nan
 
 BASELINE = "SeasonalNaive"
 METRIC = "MASE"
+INSTRUCTIONS = ""
+"""What the LLM is told on top of the system prompt ("" : nothing)."""
+QUERY_NOTE = ""
+"""Added to the tables given to the question agent ("" : nothing)."""
 
 
 def check_input(df: pd.DataFrame) -> str:
     """No check for the mean target."""
     return ""
+
+
+def history(dataset) -> pd.DataFrame:
+    """The series without the last h values, which the cross-validation
+    forecasts: the features use only this part."""
+    df = dataset.df
+    return df[df.groupby("unique_id").cumcount(ascending=False) >= dataset.h]
 
 
 def score(forecast_df, train_df, models, seasonality) -> pd.DataFrame:
@@ -115,3 +126,12 @@ def report(result) -> str:
         lines += ["```", result.fcst_df.to_string(index=False), "```"]
     lines += ["", "## Anomalies", out.anomaly_analysis]
     return "\n".join(lines)
+
+
+def plot(df, fcst_df, models, anomalies_df=None):
+    """The series and the forecasts of `models` (TimeCopilot's own plot)."""
+    from ..models.utils.forecaster import Forecaster
+
+    return Forecaster.plot(
+        df=df, forecasts_df=fcst_df, models=models, engine="matplotlib", max_ids=5
+    )

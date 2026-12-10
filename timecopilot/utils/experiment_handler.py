@@ -1,3 +1,4 @@
+import _warnings
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,6 +21,12 @@ warnings.simplefilter(
     action="ignore",
     category=FutureWarning,
 )
+
+
+def warn_user(message: str, stacklevel: int = 2) -> None:
+    """warnings.warn that still works after `import tsfeatures`, which replaces
+    warnings.warn with a function that does nothing."""
+    _warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
 
 
 class DatasetParams(BaseModel):
@@ -112,7 +119,17 @@ class ExperimentDatasetParser:
             df = ExperimentDatasetParser.read_df(df)
         if "unique_id" not in df.columns:
             df["unique_id"] = "series_0"
-        return maybe_convert_col_to_datetime(df, "ds")
+        df = maybe_convert_col_to_datetime(df, "ds")
+        # Every split (last days for the test, windows before them) assumes
+        # time order: sort, and warn about repeated dates.
+        dup = df.duplicated(["unique_id", "ds"])
+        if dup.any():
+            ids = ", ".join(map(str, df.loc[dup, "unique_id"].unique()[:5]))
+            warn_user(
+                f"{int(dup.sum())} repeated dates (series {ids}): check the data.",
+                stacklevel=3,
+            )
+        return df.sort_values(["unique_id", "ds"], kind="stable").reset_index(drop=True)
 
     @staticmethod
     def _finalize_params(

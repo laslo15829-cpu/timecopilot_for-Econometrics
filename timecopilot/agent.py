@@ -1,5 +1,4 @@
 import re
-import warnings
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -60,7 +59,11 @@ from .models.stats import (
     Theta,
     ZeroModel,
 )
-from .utils.experiment_handler import ExperimentDataset, ExperimentDatasetParser
+from .utils.experiment_handler import (
+    ExperimentDataset,
+    ExperimentDatasetParser,
+    warn_user,
+)
 
 DEFAULT_MODELS: list[Forecaster] = [
     ADIDA(),
@@ -87,39 +90,6 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     AutoGARCH(),
     EWMA(),
 ]
-
-VARIANCE_INSTRUCTIONS = """
-Forecast target: VARIANCE. The column y holds returns, and every model
-forecasts their conditional variance. This overrides the system prompt:
-- Only these models are available: {models}.
-- The baseline is EWMA (not SeasonalNaive) and the metric is QLIKE (lower is
-  better), not MASE.
-- is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
-- Start with variance_diagnostics_tool instead of tsfeatures_tool.
-- cross_validation_tool compares one-day-ahead forecasts over the last 250
-  days and returns Diebold-Mariano p-values and the Model Confidence Set.
-- Select the model with the lowest QLIKE.
-- detect_anomalies_tool runs a VaR backtest of the selected model
-  (one-day-ahead forecasts over the last 250 days). Call it with level=99.
-- tsfeatures_analysis, model_comparison, risk_analysis and anomaly_analysis
-  are replaced by factual text computed from the numbers: do not interpret,
-  a short placeholder is enough there.
-- reason_for_selection is also replaced by factual text: a placeholder is
-  enough there.
-- model_details and forecast_analysis: one short factual sentence each. No
-  speculation about causes or market regimes.
-"""
-
-# What the LLM is told on top of the system prompt, per target ("" for none).
-TARGET_INSTRUCTIONS: dict[str, str] = {"mean": "", "variance": VARIANCE_INSTRUCTIONS}
-QUERY_NOTES: dict[str, str] = {
-    "mean": "",
-    "variance": (
-        "\nTarget: VARIANCE. eval_df holds QLIKE (lower is better), "
-        "not MASE; the baseline is EWMA. Quote only numbers present "
-        "in these tables."
-    ),
-}
 
 TSFEATURES: dict[str, Callable] = {
     "acf_features": acf_features,
@@ -580,7 +550,6 @@ class TimeCopilot:
                 models[spec.baseline] = spec.make_baseline()
             self.models_by_target[name] = models
         self.forecasters = self.models_by_target["mean"]
-        self.variance_forecasters = self.models_by_target["variance"]
         self.system_prompt = f"""
         You're a forecasting expert. You will be given a time series 
         as a list of numbers and your task is to determine the best model for it. 
@@ -928,12 +897,11 @@ class TimeCopilot:
                         ]
                         models = model_cols
 
-                    fig = Forecaster.plot(
-                        df=ctx.deps.df,
-                        forecasts_df=self.fcst_df,
-                        models=models,
-                        engine="matplotlib",
-                        max_ids=5,
+                    fig = get_target(ctx.deps.target).plot(
+                        ctx.deps.df,
+                        self.fcst_df,
+                        models,
+                        getattr(self, "anomalies_df", None),
                     )
 
                     if save_and_display:
@@ -1056,7 +1024,7 @@ class TimeCopilot:
                     _transform_anomalies_to_text(self.anomalies_df),
                 ]
             )
-            return output + QUERY_NOTES[ctx.deps.target]
+            return output + get_target(ctx.deps.target).query_note
 
         @self.query_agent.output_validator
         async def check_numbers(ctx: RunContext[ExperimentDataset], answer: str) -> str:
@@ -1093,11 +1061,13 @@ class TimeCopilot:
                         f"{', '.join(TSFEATURES.keys())}"
                     )
                 callable_features.append(TSFEATURES[feature])
+            # Only the part before the evaluation (see the target's history).
+            history = get_target(ctx.deps.target).history(ctx.deps)
             features_dfs = []
-            for uid in ctx.deps.df["unique_id"].unique():
+            for uid in history["unique_id"].unique():
                 features_df_uid = _get_feats(
                     index=uid,
-                    ts=ctx.deps.df,
+                    ts=history,
                     features=callable_features,
                     freq=ctx.deps.seasonality,
                 )
@@ -1123,7 +1093,7 @@ class TimeCopilot:
                 raise ModelRetry(
                     "variance_diagnostics_tool is only for the variance target."
                 )
-            self.features_df, text = spec.diagnose(ctx.deps.df)
+            self.features_df, text = spec.diagnose(spec.history(ctx.deps))
             return text
 
         @self.forecasting_agent.tool
@@ -1267,12 +1237,12 @@ class TimeCopilot:
     def _prepare_prompt(self, query: str | None) -> str | None:
         """Add the target's instructions and input warning to the user prompt."""
         spec = get_target(self.dataset.target)
-        extra = TARGET_INSTRUCTIONS[spec.name].format(
+        extra = spec.instructions.format(
             models=", ".join(self.models_by_target[spec.name])
         )
         warning = spec.check_input(self.dataset.df)
         if warning:
-            warnings.warn(warning, stacklevel=3)
+            warn_user(warning, stacklevel=3)
             extra += "\n" + warning
         if extra:
             query = (query or "complete system prompt") + extra

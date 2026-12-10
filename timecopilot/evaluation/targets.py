@@ -34,6 +34,15 @@ class TargetSpec:
     """Markdown report of a finished analysis, attached to the result."""
     keywords: str
     """Regex of the words that name this target in a query ("" for none)."""
+    history: Callable
+    """The data before the evaluation days: diagnostics and features use only
+    this part, so they see nothing of the days used to score the models."""
+    instructions: str
+    """Added to the LLM prompt ({models}: this target's models; "" for none)."""
+    query_note: str
+    """Added to the tables given to the question agent ("" for none)."""
+    plot: Callable
+    """plot(df, fcst_df, models, anomalies_df) -> matplotlib figure."""
 
 
 TARGETS: dict[str, TargetSpec] = {
@@ -51,6 +60,10 @@ TARGETS: dict[str, TargetSpec] = {
         factual_text=mean.factual_text,
         report=mean.report,
         keywords="",
+        history=mean.history,
+        instructions=mean.INSTRUCTIONS,
+        query_note=mean.QUERY_NOTE,
+        plot=mean.plot,
     ),
     "variance": TargetSpec(
         name="variance",
@@ -66,6 +79,10 @@ TARGETS: dict[str, TargetSpec] = {
         factual_text=variance.factual_text,
         report=variance.report,
         keywords=variance.KEYWORDS,
+        history=variance.history,
+        instructions=variance.INSTRUCTIONS,
+        query_note=variance.QUERY_NOTE,
+        plot=variance.plot_models,
     ),
 }
 

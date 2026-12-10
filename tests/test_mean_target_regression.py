@@ -93,10 +93,19 @@ class ScriptedLLM:
             for part in message.parts:
                 if isinstance(part, ToolReturnPart):
                     self.tool_returns[part.tool_name] = str(part.content)
+                text = None
                 if isinstance(part, RetryPromptPart):
                     # The tool name and wrapping text of retry prompts vary
                     # across pydantic-ai versions: keep the raw text only.
                     text = f"{part.content} {part.model_response()}"
+                elif (
+                    isinstance(part, ToolReturnPart)
+                    and part.tool_name == "final_result"
+                ):
+                    # Recent pydantic-ai versions send an output validator's
+                    # retry back as the return of the final_result call.
+                    text = str(part.content)
+                if text is not None:
                     if text not in self.retry_prompts:
                         self.retry_prompts.append(text)
         step = len(self.tool_calls)

@@ -110,10 +110,9 @@ class VolatilityForecaster(Forecaster):
         offset = pd.tseries.frequencies.to_offset(inferred_freq)
         df = maybe_convert_col_to_datetime(df, "ds").sort_values(["unique_id", "ds"])
         out = []
-        self.fitted_params_ = {}  # new
+        self.fits_: dict = {}
         for uid, series in df.groupby("unique_id", sort=False):
             y = series["y"].to_numpy(dtype=float)
-            self._last_params = {}  # new
             try:
                 variance = np.asarray(self._forecast_variance(y, h), dtype=float)
                 if variance.shape != (h,) or not np.all(np.isfinite(variance)):

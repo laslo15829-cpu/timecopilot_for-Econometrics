@@ -1049,6 +1049,14 @@ class AutoGARCH(VolatilityForecaster):
         )
         return fcst.variance.to_numpy()[-1]
 
+    def one_step_variance(self, y, n_test):
+        """Selected and estimated once on y[:-n_test], then the arch filter
+        of the selected specification, parameters fixed."""
+        y = np.asarray(y, dtype=float)
+        self._forecast_variance(y[:-n_test], 1)
+        fit = self._last_fit
+        return _arch_one_step(y, n_test, self.selected_spec_, fit), fit
+
 
 class HistoricAverage(Forecaster):
     """

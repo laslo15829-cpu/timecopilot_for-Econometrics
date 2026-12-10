@@ -92,6 +92,8 @@ def test_analyze_with_variance_target():
     assert len(result.anomalies_df) == 250
     assert "Forecast target: VARIANCE" in calls["prompt"]
     assert "EWMA:" in calls["returns"]["cross_validation_tool"]
+    assert result.report.startswith("# Volatility report: GARCH")
+    assert "## VaR backtest" in result.report
 
 
 def test_async_analyze_and_forecast_with_variance_target():

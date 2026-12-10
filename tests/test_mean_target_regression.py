@@ -288,6 +288,7 @@ def test_analyze_returns_the_expected_dataframes():
 
     assert f"{SELECTED_MODEL}-anomaly" in result.anomalies_df.columns
     assert result.anomalies_df[f"{SELECTED_MODEL}-anomaly"].dtype == bool
+    assert result.report.startswith(f"# Forecast report: {SELECTED_MODEL}")
 
 
 def test_cross_validation_scores_are_unchanged():

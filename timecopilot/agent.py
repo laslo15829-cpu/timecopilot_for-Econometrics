@@ -1280,14 +1280,16 @@ class TimeCopilot:
         return query
 
     def _finish(self, result):
-        """Attach the tables of the run, and replace the LLM's free text with
-        factual text built from the numbers (see the target's factual_text)."""
+        """Attach the tables of the run, replace the LLM's free text with
+        factual text built from the numbers (see the target's factual_text),
+        and attach the target's markdown report (result.report)."""
         for name in self._RUN_STATE:
             if name != "eval_forecasters":
                 setattr(result, name, getattr(self, name, None))
-        texts = get_target(self.dataset.target).factual_text(result)
-        for field, text in texts.items():
+        spec = get_target(self.dataset.target)
+        for field, text in spec.factual_text(result).items():
             setattr(result.output, field, text)
+        result.report = spec.report(result)
         return result
 
     def _should_rerun_workflow(self, h: int | None, freq: str | None) -> bool:

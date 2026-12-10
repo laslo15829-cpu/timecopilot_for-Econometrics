@@ -98,3 +98,20 @@ def factual_text(result) -> dict[str, str]:
             if c.endswith("-anomaly")
         )
     return out
+
+
+def report(result) -> str:
+    """Markdown report of a mean analysis, from the numbers only (no LLM text)."""
+    out = result.output
+    lines = [f"# Forecast report: {out.selected_model}", ""]
+    lines += ["## Data", out.tsfeatures_analysis, ""]
+    lines += [f"## Model comparison ({METRIC}, lower is better)"]
+    if result.eval_df is not None:
+        lines += ["```", result.eval_df.to_string(index=False), "```"]
+    lines += [out.model_comparison, ""]
+    lines += ["## Selected model", out.reason_for_selection, ""]
+    lines += ["## Forecast"]
+    if result.fcst_df is not None:
+        lines += ["```", result.fcst_df.to_string(index=False), "```"]
+    lines += ["", "## Anomalies", out.anomaly_analysis]
+    return "\n".join(lines)

@@ -29,6 +29,8 @@ class TargetSpec:
     forecast: Callable
     detect: Callable
     factual_text: Callable
+    report: Callable
+    """Markdown report of a finished analysis, attached to the result."""
 
 
 TARGETS: dict[str, TargetSpec] = {
@@ -44,6 +46,7 @@ TARGETS: dict[str, TargetSpec] = {
         forecast=mean.forecast,
         detect=mean.detect,
         factual_text=mean.factual_text,
+        report=mean.report,
     ),
     "variance": TargetSpec(
         name="variance",
@@ -57,6 +60,7 @@ TARGETS: dict[str, TargetSpec] = {
         forecast=variance.forecast,
         detect=variance.detect,
         factual_text=variance.factual_text,
+        report=variance.report,
     ),
 }
 

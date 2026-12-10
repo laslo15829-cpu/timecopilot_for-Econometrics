@@ -250,7 +250,9 @@ def report(result) -> str:
         "fitted innovation law. In the model comparison and the backtest, each "
         f"model is re-estimated every day on a rolling window (the returns before "
         f"the last {TEST_DAYS} days, moved one day at a time); AutoGARCH chooses "
-        "its specification once, on the first window.",
+        "its specification once, on the first window. Models on log(r**2) "
+        "(names ending in Vol) estimate no innovation law: their VaR uses the "
+        "normal law.",
     ]
     return "\n".join(lines)
 

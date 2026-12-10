@@ -15,6 +15,7 @@ from foundationforecast.core.forecaster import (
 __all__ = [
     "Forecaster",
     "QuantileConverter",
+    "VolatilityFit",
     "VolatilityForecaster",
     "_DataProcessor",
     "get_seasonality",

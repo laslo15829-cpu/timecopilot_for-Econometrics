@@ -80,6 +80,29 @@ class VolatilityForecaster(Forecaster):
         """Return the `h` forecast variances of one series of returns `y`."""
         raise NotImplementedError
 
+    def one_step_variance(
+        self, y: np.ndarray, n_test: int
+    ) -> tuple[np.ndarray, VolatilityFit]:
+        """One-day-ahead variance forecasts of the last `n_test` returns of `y`.
+
+        Default: the model is refitted on y[:t] for each test day t (slow but
+        valid for any model). Models with a variance filter override it: they
+        estimate once on y[:-n_test] and keep the parameters fixed.
+
+        Returns:
+            The `n_test` forecasts, and the fit used for the last one.
+        """
+        y = np.asarray(y, dtype=float)
+        start = len(y) - n_test
+        out = np.array(
+            [self._forecast_variance(y[:t], 1)[0] for t in range(start, len(y))]
+        )
+        return out, self._last_fit
+
+    @property
+    def fitted_params_(self) -> dict:
+        """Estimated parameters per series (see `fits_` for the full fits)."""
+        return {uid: fit.params for uid, fit in self.fits_.items()}
     def forecast(
         self,
         df: pd.DataFrame,

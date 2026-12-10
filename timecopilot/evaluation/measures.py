@@ -1,0 +1,232 @@
+"""Statistical measures, with no knowledge of the agent nor of the models:
+losses, forecast comparison tests, VaR/ES, VaR backtest tests, diagnostics."""
+
+import numpy as np
+import pandas as pd
+from arch.univariate import GeneralizedError, Normal, SkewStudent, StudentsT
+from scipy import stats
+from scipy.special import xlogy
+
+# --- losses -----------------------------------------------------------------
+
+
+def check_no_nan(forecast_df: pd.DataFrame, models: list[str]) -> None:
+    """ValueError if a model has missing forecasts (they would bias the scores)."""
+    for model in models:
+        if forecast_df[model].isna().sum() > 0:
+            print(forecast_df.loc[forecast_df[model].isna()]["unique_id"].unique())
+            raise ValueError(f"model {model} has NaN values")
+
+
+def qlike_pointwise(y, variance) -> np.ndarray:
+    """QLIKE loss at each date, with y**2 as realized variance."""
+    variance = np.asarray(variance, dtype=float)
+    return np.log(variance) + np.asarray(y, dtype=float) ** 2 / variance
+
+
+def qlike(
+    df: pd.DataFrame,
+    models: list[str],
+    id_col: str = "unique_id",
+    target_col: str = "y",
+    cutoff_col: str = "cutoff",
+) -> pd.DataFrame:
+    """Mean QLIKE per series, in the format of utilsforecast.evaluate."""
+    res = df[[id_col]].copy()
+    for model in models:
+        res[model] = qlike_pointwise(df[target_col], df[model])
+    return res.groupby(id_col, observed=True)[models].mean().reset_index()
+
+
+# --- comparison of forecasts ------------------------------------------------
+
+
+def mcs_summary(cv_df, models, size: float = 0.10) -> str:
+    """Hansen's Model Confidence Set (arch.bootstrap.MCS) on the QLIKE losses."""
+    from arch.bootstrap import MCS
+
+    losses = pd.DataFrame({m: qlike_pointwise(cv_df["y"], cv_df[m]) for m in models})
+    # Models with identical forecasts (AutoGARCH choosing the GARCH(1,1)) have a
+    # zero loss difference, which MCS cannot handle: test one of each group.
+    same = {
+        m: next(k for k in models if np.allclose(losses[k], losses[m])) for m in models
+    }
+    unique = list(dict.fromkeys(same.values()))
+    if len(unique) == 1:
+        pvalue = pd.Series(1.0, index=unique)
+    else:
+        mcs = MCS(losses[unique], size=size, seed=0)
+        mcs.compute()
+        pvalue = mcs.pvalues["Pvalue"]
+    pvalues = {m: float(pvalue[same[m]]) for m in models}
+    included = [m for m in models if pvalues[m] >= size]
+    text = ", ".join(f"{m} p={p:.3f}" for m, p in sorted(pvalues.items()))
+    return (
+        f"Model Confidence Set at {1 - size:.0%}: {', '.join(included)}. "
+        f"MCS p-values: {text}"
+    )
+
+
+def dm_summary(cv_df, eval_df, models, baseline: str = "EWMA", h: int = 1) -> str:
+    """Diebold-Mariano tests (dieboldmariano package, Harvey correction) of the
+    best model against the runner-up and against the baseline, on QLIKE."""
+    from dieboldmariano import ZeroVarianceException, dm_test
+
+    scores = {m: float(eval_df[m].iloc[0]) for m in models}
+    ranked = sorted(scores, key=scores.get)
+    best = ranked[0]
+    y = cv_df["y"].tolist()
+    same = [m for m in ranked[1:] if np.allclose(cv_df[m], cv_df[best])]
+    lines = [f"{m} gives the same forecasts as {best}" for m in same]
+    different = [m for m in ranked[1:] if m not in same]
+    for other in dict.fromkeys(different[:1] + [baseline]):
+        if other == best or other in same or other not in scores:
+            continue
+        try:
+            stat, p = dm_test(
+                y,
+                cv_df[best].tolist(),
+                cv_df[other].tolist(),
+                loss=lambda a, v: float(qlike_pointwise(a, v)),
+                h=h,
+                variance_estimator="bartlett",
+            )
+        except ZeroVarianceException:
+            stat, p = 0.0, 1.0
+        lines.append(
+            f"Diebold-Mariano {best} vs {other}: stat={stat:.2f}, p-value={p:.3f}"
+        )
+    return "\n".join(lines)
+
+
+# --- risk measures ----------------------------------------------------------
+
+_LAWS = {
+    "normal": (Normal, ()),
+    "t": (StudentsT, ("nu",)),
+    "skewt": (SkewStudent, ("eta", "lambda")),
+    "ged": (GeneralizedError, ("nu",)),
+}
+
+
+def innovation_law(fit):
+    """The arch distribution of a VolatilityFit, and its parameters."""
+    if fit is None or not fit.params:
+        return Normal(), []
+    law, names = _LAWS[fit.dist]
+    return law(), [fit.params[n] for n in names]
+
+
+def tail_factors(fit, alpha: float) -> tuple[float, float]:
+    """VaR and ES of a unit-variance innovation of the fit's law, at alpha
+    (negative numbers: the alpha-quantile and the mean beyond it)."""
+    dist, p = innovation_law(fit)
+    q = float(dist.ppf(alpha, p))
+    return q, float(dist.partial_moment(1, q, p)) / alpha
+
+
+def add_risk_columns(fcst_df, model, fits_by_id, alpha=0.01):
+    """Add sigma, VaR and ES columns (positive losses, zero-mean returns)."""
+    out = fcst_df.copy()
+    pct = round(100 * (1 - alpha))
+    factors = {
+        uid: tail_factors(fits_by_id.get(uid), alpha)
+        for uid in out["unique_id"].unique()
+    }
+    sigma = np.sqrt(out[model])
+    out[f"{model}-sigma"] = sigma
+    out[f"{model}-VaR-{pct}"] = -out["unique_id"].map(lambda u: factors[u][0]) * sigma
+    out[f"{model}-ES-{pct}"] = -out["unique_id"].map(lambda u: factors[u][1]) * sigma
+    return out
+
+
+def half_life(p: float) -> float:
+    """Number of periods for a variance shock to lose half its effect."""
+    if not np.isfinite(p):
+        return float("nan")
+    return float(np.log(0.5) / np.log(p)) if 0 < p < 1 else float("inf")
+
+
+def describe_fits(fits_by_id: dict) -> str:
+    """One line per series: parameters, persistence and half-life."""
+    lines = []
+    for uid, fit in fits_by_id.items():
+        if not fit.params:
+            lines.append(f"{uid}: fallback to the sample variance (no fit)")
+            continue
+        values = ", ".join(f"{k}={v:.4f}" for k, v in fit.params.items())
+        if np.isfinite(fit.persistence):
+            tail = (
+                f"persistence={fit.persistence:.4f}; "
+                f"half-life={half_life(fit.persistence):.1f} periods"
+            )
+        else:
+            tail = "persistence: n/a (no simple formula for this model)"
+        lines.append(f"{uid}: {values}; {tail}")
+    return "Fitted parameters:\n" + "\n".join(lines)
+
+
+# --- VaR backtest -----------------------------------------------------------
+
+
+def christoffersen(hits) -> tuple[float, float]:
+    """Christoffersen test: are VaR exceedances independent over time?"""
+    h = np.asarray(hits, dtype=int)
+    prev, cur = h[:-1], h[1:]
+    n00 = int(((prev == 0) & (cur == 0)).sum())
+    n01 = int(((prev == 0) & (cur == 1)).sum())
+    n10 = int(((prev == 1) & (cur == 0)).sum())
+    n11 = int(((prev == 1) & (cur == 1)).sum())
+    pi0 = n01 / max(n00 + n01, 1)
+    pi1 = n11 / max(n10 + n11, 1)
+    pi = (n01 + n11) / max(len(cur), 1)
+    ll_indep = xlogy(n00 + n10, 1 - pi) + xlogy(n01 + n11, pi)
+    ll_markov = (
+        xlogy(n00, 1 - pi0) + xlogy(n01, pi0) + xlogy(n10, 1 - pi1) + xlogy(n11, pi1)
+    )
+    lr = -2 * (ll_indep - ll_markov)
+    return float(lr), float(stats.chi2.sf(lr, 1))
+
+
+def backtest_summary(bt_df, model: str, alpha: float) -> str:
+    """Exceedance count, Kupiec and Christoffersen p-values per series."""
+    from vartests import kupiec_test
+
+    lines = [f"VaR {100 * (1 - alpha):.0f}% backtest of {model}, one day ahead:"]
+    for uid, s in bt_df.groupby("unique_id", sort=False):
+        hits = s[f"{model}-anomaly"].to_numpy()
+        p_uc = kupiec_test(hits, risk_conf_level=1 - alpha)["p-value"]
+        _, p_ind = christoffersen(hits)
+        lines.append(
+            f"{uid}: {int(hits.sum())} exceedances out of {len(hits)} days "
+            f"(expected {alpha * len(hits):.1f}); Kupiec p={p_uc:.3f}; "
+            f"Christoffersen p={p_ind:.3f}"
+        )
+    return "\n".join(lines)
+
+
+# --- diagnostics and input check --------------------------------------------
+
+
+def variance_diagnostics(y, lags: int = 10) -> dict[str, float]:
+    """p-values of the tests run before modelling a variance."""
+    from arch.unitroot import ADF, KPSS
+    from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch
+
+    y = np.asarray(y, dtype=float)
+    return {
+        "arch_lm": float(het_arch(y - y.mean(), nlags=lags)[1]),
+        "ljungbox_y": float(acorr_ljungbox(y, lags=[lags])["lb_pvalue"].iloc[0]),
+        "ljungbox_y2": float(acorr_ljungbox(y**2, lags=[lags])["lb_pvalue"].iloc[0]),
+        "adf": float(ADF(y).pvalue),
+        "kpss": float(KPSS(y).pvalue),
+        "jarque_bera": float(stats.jarque_bera(y).pvalue),
+    }
+
+
+def looks_like_prices(y) -> bool:
+    """True when a series looks like prices rather than returns."""
+    y = np.asarray(y, dtype=float)
+    if len(y) < 3 or not (y > 0).all():
+        return False
+    return bool(np.corrcoef(y[:-1], y[1:])[0, 1] > 0.9)

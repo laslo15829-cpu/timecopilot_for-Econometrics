@@ -77,7 +77,8 @@ class VolatilityForecaster(Forecaster):
     supported_targets: ClassVar[frozenset[str]] = frozenset({"variance"})
 
     def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
-        """Return the `h` forecast variances of one series of returns `y`."""
+        """Return the `h` forecast variances of one series of returns `y`,
+        and set `self._last_fit`."""
         raise NotImplementedError
 
     def one_step_variance(

@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .utils.forecaster import Forecaster, QuantileConverter
+from .utils.forecaster import Forecaster, QuantileConverter, inference_table
 
 
 @dataclass
@@ -27,6 +27,22 @@ class EconometricFit:
     pvalues: dict[str, float] = field(default_factory=dict)
     ljungbox_pvalue: float = float("nan")
     """Ljung-Box p-value of the residuals (no autocorrelation left)."""
+    statistics: dict[str, float] = field(default_factory=dict)
+    """Fit statistics of the estimation (nobs, llf, aic, bic, hqic)."""
+
+
+FIT_STATISTICS = ("nobs", "llf", "aic", "bic", "hqic")
+"""Fit statistics read from a statsmodels result, when it has them."""
+
+
+def _statistics(res) -> dict[str, float]:
+    """The fit statistics of a statsmodels result (those it has)."""
+    out = {}
+    for name in FIT_STATISTICS:
+        value = getattr(res, name, None)
+        if value is not None and np.isfinite(float(value)):
+            out[name] = float(value)
+    return out
 
 
 def schwert_lags(n: int) -> int:
@@ -48,7 +64,6 @@ class EconometricForecaster(Forecaster):
 
     supported_targets = frozenset({"mean"})
     selects_specification = True
-
     exogenous = True
 
     def _choose(self, y: np.ndarray, X: np.ndarray | None) -> dict:
@@ -81,8 +96,6 @@ class EconometricForecaster(Forecaster):
         X_df: pd.DataFrame | None = None,
         futr_exog_list: list[str] | None = None,
     ) -> pd.DataFrame:
-        from statsmodels.stats.diagnostic import acorr_ljungbox
-
         freq = self._maybe_infer_freq(df, freq)
         offset = pd.tseries.frequencies.to_offset(freq)
         keys = ["unique_id", "ds"]
@@ -92,31 +105,13 @@ class EconometricForecaster(Forecaster):
         qc = QuantileConverter(level=level, quantiles=quantiles)
         out, self.fits_ = [], {}
         for uid, s in df.groupby("unique_id", sort=False):
-            y = s["y"].to_numpy(dtype=float)
-            X = s[cols].to_numpy(dtype=float) if cols else None
             X_future = (
                 X_df.loc[X_df["unique_id"] == uid, cols].to_numpy(dtype=float)
                 if cols
                 else None
             )
-            model = self
-            if getattr(self, "specification", None) is None:
-                model = self.fixed_specification(y, freq, X)
-            res = model._fit(y, X)
+            model, res = self._fit_series(uid, s, freq, cols)
             mean, se = model._predict(res, h, X_future)
-            names = _param_names(res)
-            self.fits_[uid] = EconometricFit(
-                specification=model.specification,
-                params=dict(zip(names, map(float, res.params), strict=True)),
-                std_errors=dict(zip(names, map(float, res.bse), strict=True)),
-                pvalues=dict(zip(names, map(float, res.pvalues), strict=True)),
-                ljungbox_pvalue=float(
-                    acorr_ljungbox(
-                        np.asarray(res.resid)[~np.isnan(res.resid)],
-                        lags=[schwert_lags(len(y))],
-                    )["lb_pvalue"].iloc[0]
-                ),
-            )
             last = pd.Timestamp(s["ds"].iloc[-1])
             frame = pd.DataFrame(
                 {
@@ -132,6 +127,51 @@ class EconometricForecaster(Forecaster):
             out.append(frame)
         fcst_df = pd.concat(out, ignore_index=True)
         return qc.maybe_convert_level_to_quantiles(df=fcst_df, models=[self.alias])
+
+    def _fit_series(self, uid, s: pd.DataFrame, freq: str, cols: list[str]):
+        """Estimate one series (its specification chosen first when none is
+        fixed) and keep its EconometricFit in `fits_`. Returns the model with
+        its specification and the statsmodels result."""
+        from statsmodels.stats.diagnostic import acorr_ljungbox
+
+        y = s["y"].to_numpy(dtype=float)
+        X = s[cols].to_numpy(dtype=float) if cols else None
+        model = self
+        if getattr(self, "specification", None) is None:
+            model = self.fixed_specification(y, freq, X)
+        res = model._fit(y, X)
+        names = _param_names(res)
+        resid = np.asarray(res.resid)
+        self.fits_[uid] = EconometricFit(
+            specification=model.specification,
+            params=dict(zip(names, map(float, res.params), strict=True)),
+            std_errors=dict(zip(names, map(float, res.bse), strict=True)),
+            pvalues=dict(zip(names, map(float, res.pvalues), strict=True)),
+            ljungbox_pvalue=float(
+                acorr_ljungbox(resid[~np.isnan(resid)], lags=[schwert_lags(len(y))])[
+                    "lb_pvalue"
+                ].iloc[0]
+            ),
+            statistics=_statistics(res),
+        )
+        return model, res
+
+    def estimate(
+        self, df: pd.DataFrame, h: int, freq: str | None = None
+    ) -> pd.DataFrame:
+        """Each series estimated on all its data, its exogenous columns as
+        contemporaneous regressors: coefficients with standard errors and
+        p-values, fit statistics and the Ljung-Box p-value of the residuals."""
+        freq = self._maybe_infer_freq(df, freq)
+        cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
+        self.fits_ = {}
+        for uid, s in df.groupby("unique_id", sort=False):
+            self._fit_series(uid, s, freq, cols)
+        statistics = {
+            uid: {**fit.statistics, "ljungbox_pvalue": fit.ljungbox_pvalue}
+            for uid, fit in self.fits_.items()
+        }
+        return inference_table(self.fits_, statistics)
 
     def inference_text(self) -> str:
         """Specification, coefficients with standard errors and p-values, and
@@ -256,6 +296,8 @@ class MultivariateFit:
     state-space models (smallest p-value)."""
     tests: dict[str, str] = field(default_factory=dict)
     """Other tests of the model, as written (stability, Johansen)."""
+    statistics: dict[str, float] = field(default_factory=dict)
+    """Fit statistics of the estimation (nobs, llf, aic, bic, hqic)."""
 
 
 def _wide(
@@ -316,7 +358,6 @@ class MultivariateForecaster(Forecaster):
     supported_targets = frozenset({"mean"})
     selects_specification = True
     multivariate = True
-
     exogenous = True
 
     def _choose(self, Y: pd.DataFrame, X: pd.DataFrame | None) -> dict:
@@ -371,9 +412,7 @@ class MultivariateForecaster(Forecaster):
             model = self.fixed_specification(Y, freq, X)
         res = model._fit(Y, X)
         mean, se = model._predict(res, h, X_future)
-        fit = model._describe(res, Y)
-        fit.specification = model.specification
-        self.fits_ = {", ".join(Y.columns): fit}
+        self._keep_fit(model, res, Y)
         dates = pd.date_range(Y.index[-1], periods=h + 1, freq=offset)[1:]
         qc = QuantileConverter(level=level, quantiles=quantiles)
         out = []
@@ -389,6 +428,33 @@ class MultivariateForecaster(Forecaster):
             out.append(frame)
         fcst_df = pd.concat(out, ignore_index=True)
         return qc.maybe_convert_level_to_quantiles(df=fcst_df, models=[self.alias])
+
+    def _keep_fit(self, model, res, Y: pd.DataFrame) -> None:
+        """Keep the MultivariateFit of the series side by side in `fits_`."""
+        fit = model._describe(res, Y)
+        fit.specification = model.specification
+        fit.statistics = _statistics(res)
+        self.fits_ = {", ".join(Y.columns): fit}
+
+    def estimate(
+        self, df: pd.DataFrame, h: int, freq: str | None = None
+    ) -> pd.DataFrame:
+        """The series of the panel estimated jointly on all their dates, the
+        exogenous columns as contemporaneous regressors: coefficients named
+        "equation: parameter" with standard errors and p-values, fit
+        statistics and the whiteness test of the residuals. ValueError
+        without two series observed on the same dates."""
+        cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
+        Y, X = _wide(df, cols)
+        model = self
+        if getattr(self, "specification", None) is None:
+            model = self.fixed_specification(Y, self._maybe_infer_freq(df, freq), X)
+        self._keep_fit(model, model._fit(Y, X), Y)
+        statistics = {
+            key: {**fit.statistics, "whiteness_pvalue": fit.whiteness_pvalue}
+            for key, fit in self.fits_.items()
+        }
+        return inference_table(self.fits_, statistics)
 
     def inference_text(self) -> str:
         """Specification, coefficients with standard errors and p-values, and

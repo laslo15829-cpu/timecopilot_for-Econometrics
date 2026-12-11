@@ -35,6 +35,7 @@ from mlforecast.utils import PredictionIntervals
 from utilsforecast.losses import mse
 
 from .utils.forecaster import (
+    INFERENCE_COLUMNS,
     Forecaster,
     LogVarianceForecaster,
     QuantileConverter,
@@ -87,7 +88,71 @@ def run_automlforecast_model(
     return fcst_df
 
 
-class AutoLGBM(Forecaster):
+IMPORTANCE_SEED = 0
+"""Seed of the permutations of `AutoMLImportance.estimate` (reproducible
+importances)."""
+
+
+class AutoMLImportance(Forecaster):
+    """Base of the Auto ML models of the mean (mlforecast). These models have
+    no standard errors; `estimate` gives instead the permutation importance of
+    each feature (scikit-learn): how much the fit (R²) drops when the values
+    of that feature are shuffled. It explains the model; it is not a test."""
+
+    automl_class: ClassVar[type]
+    """The mlforecast Auto model (AutoLightGBM, AutoRidge...)."""
+
+    def estimate(
+        self, df: pd.DataFrame, h: int, freq: str | None = None
+    ) -> pd.DataFrame:
+        """Permutation importance of each feature (lags, rolling means,
+        calendar) of the model tuned and fitted on all the data of each
+        series, on that same data: mean drop in R² (estimate) and its standard
+        deviation over the permutations (std_error). The exogenous columns are
+        not used (mlforecast's Auto models take none here)."""
+        from sklearn.inspection import permutation_importance
+
+        freq = self._maybe_infer_freq(df, freq)
+        rows = []
+        for uid, s in df.groupby("unique_id", sort=False):
+            mf = AutoMLForecast(
+                models=[self.automl_class()],
+                freq=freq,
+                season_length=get_seasonality(freq),
+                num_threads=-1,
+            )
+            series = s[["unique_id", "ds", "y"]]
+            mf.fit(
+                df=series,
+                n_windows=self.cv_n_windows,
+                h=h,
+                num_samples=self.num_samples,
+            )
+            name = self.automl_class.__name__
+            fitted = mf.models_[name]
+            data = fitted.preprocess(series)
+            features = [c for c in data.columns if c not in ("unique_id", "ds", "y")]
+            result = permutation_importance(
+                fitted.models_[name],
+                data[features],
+                data["y"],
+                random_state=IMPORTANCE_SEED,
+            )
+            for k, feature in enumerate(features):
+                rows.append(
+                    (
+                        uid,
+                        feature,
+                        float(result.importances_mean[k]),
+                        float(result.importances_std[k]),
+                        np.nan,
+                        "importance",
+                    )
+                )
+        return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
+
+
+class AutoLGBM(AutoMLImportance):
     """AutoLGBM forecaster using AutoMLForecast with LightGBM.
 
     Notes:
@@ -96,6 +161,7 @@ class AutoLGBM(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoLightGBM
 
     def __init__(
         self,
@@ -173,7 +239,7 @@ class AutoLGBM(Forecaster):
         )
 
 
-class AutoLinearRegression(Forecaster):
+class AutoLinearRegression(AutoMLImportance):
     """AutoLinearRegression forecaster using AutoMLForecast with LinearRegression.
 
     Notes:
@@ -182,6 +248,7 @@ class AutoLinearRegression(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoLinearRegression
 
     def __init__(
         self,
@@ -259,7 +326,7 @@ class AutoLinearRegression(Forecaster):
         )
 
 
-class AutoXGBoost(Forecaster):
+class AutoXGBoost(AutoMLImportance):
     """AutoXGBoost forecaster using AutoMLForecast with XGBoost.
 
     Notes:
@@ -269,6 +336,7 @@ class AutoXGBoost(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoXGBoost
 
     def __init__(
         self,
@@ -346,7 +414,7 @@ class AutoXGBoost(Forecaster):
         )
 
 
-class AutoRidge(Forecaster):
+class AutoRidge(AutoMLImportance):
     """AutoRidge forecaster using AutoMLForecast with Ridge regression.
 
     Notes:
@@ -355,6 +423,7 @@ class AutoRidge(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoRidge
 
     def __init__(
         self,
@@ -432,7 +501,7 @@ class AutoRidge(Forecaster):
         )
 
 
-class AutoLasso(Forecaster):
+class AutoLasso(AutoMLImportance):
     """AutoLasso forecaster using AutoMLForecast with Lasso regression.
 
     Notes:
@@ -441,6 +510,7 @@ class AutoLasso(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoLasso
 
     def __init__(
         self,
@@ -518,7 +588,7 @@ class AutoLasso(Forecaster):
         )
 
 
-class AutoElasticNet(Forecaster):
+class AutoElasticNet(AutoMLImportance):
     """AutoElasticNet forecaster using AutoMLForecast with ElasticNet.
 
     Notes:
@@ -527,6 +597,7 @@ class AutoElasticNet(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoElasticNet
 
     def __init__(
         self,
@@ -604,7 +675,7 @@ class AutoElasticNet(Forecaster):
         )
 
 
-class AutoRandomForest(Forecaster):
+class AutoRandomForest(AutoMLImportance):
     """AutoRandomForest forecaster using AutoMLForecast with RandomForest.
 
     Notes:
@@ -613,6 +684,7 @@ class AutoRandomForest(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoRandomForest
 
     def __init__(
         self,
@@ -690,7 +762,7 @@ class AutoRandomForest(Forecaster):
         )
 
 
-class AutoCatboost(Forecaster):
+class AutoCatboost(AutoMLImportance):
     """AutoCatboost forecaster using AutoMLForecast with CatBoost.
 
     Notes:
@@ -700,6 +772,7 @@ class AutoCatboost(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+    automl_class = _AutoCatboost
 
     def __init__(
         self,

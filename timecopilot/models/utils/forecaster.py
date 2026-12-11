@@ -15,6 +15,8 @@ from foundationforecast.core.forecaster import (
 
 __all__ = [
     "Forecaster",
+    "INFERENCE_COLUMNS",
+    "inference_table",
     "QuantileConverter",
     "VolatilityFit",
     "VolatilityForecaster",
@@ -25,6 +27,42 @@ __all__ = [
     "maybe_convert_col_to_datetime",
     "maybe_infer_freq",
 ]
+
+
+INFERENCE_COLUMNS = [
+    "unique_id",
+    "term",
+    "estimate",
+    "std_error",
+    "pvalue",
+    "kind",
+]
+"""Columns of `Forecaster.estimate`. kind: "coefficient" (with standard
+error and p-value), "statistic" (fit statistics and residual tests: no
+standard error) or "importance" (permutation importance of a machine
+learning model: no standard error, no p-value)."""
+
+
+def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:
+    """The table of `Forecaster.estimate` from fits that hold `params`,
+    `std_errors` and `pvalues` (EconometricFit, MultivariateFit,
+    VolatilityFit), plus fit statistics per key ({key: {name: value}})."""
+    rows = []
+    for uid, fit in fits.items():
+        for term, value in fit.params.items():
+            rows.append(
+                (
+                    uid,
+                    term,
+                    float(value),
+                    fit.std_errors.get(term, float("nan")),
+                    fit.pvalues.get(term, float("nan")),
+                    "coefficient",
+                )
+            )
+        for term, value in (statistics or {}).get(uid, {}).items():
+            rows.append((uid, term, float(value), np.nan, np.nan, "statistic"))
+    return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
 
 
 class Forecaster(_Forecaster):
@@ -53,6 +91,18 @@ class Forecaster(_Forecaster):
     def supports_native_futr_exog(self) -> bool:
         """Whether the model takes exogenous regressors: the `exogenous` tag."""
         return self.exogenous
+
+    def estimate(
+        self, df: pd.DataFrame, h: int, freq: str | None = None
+    ) -> pd.DataFrame | None:
+        """Estimation on the whole sample, without forecast evaluation: one
+        row per series and term, with the columns of `INFERENCE_COLUMNS`.
+        `df` may hold exogenous columns, which the models tagged `exogenous`
+        use as contemporaneous regressors. `h` is only used by the models that
+        tune themselves on forecasts of h steps (the Auto ML models). None for
+        the models that give neither inference nor an importance measure
+        (foundation models, models without standard errors)."""
+        return None
 
     def inference_text(self) -> str:
         """The estimated coefficients with their standard errors and p-values,
@@ -185,6 +235,23 @@ class VolatilityForecaster(Forecaster):
     def fitted_params_(self) -> dict:
         """Estimated parameters per series (see `fits_` for the full fits)."""
         return {uid: fit.params for uid, fit in self.fits_.items()}
+
+    def estimate(
+        self, df: pd.DataFrame, h: int, freq: str | None = None
+    ) -> pd.DataFrame | None:
+        """The parameters estimated on all the returns of each series, with
+        their standard errors and p-values, and the persistence (None when the
+        model gives no standard errors: parameters set, not estimated)."""
+        self.forecast(df[["unique_id", "ds", "y"]], h=1, freq=freq)
+        fits = {uid: fit for uid, fit in self.fits_.items() if fit.std_errors}
+        if not fits:
+            return None
+        persistence = {
+            uid: {"persistence": fit.persistence}
+            for uid, fit in fits.items()
+            if np.isfinite(fit.persistence)
+        }
+        return inference_table(fits, persistence)
 
     def forecast(
         self,

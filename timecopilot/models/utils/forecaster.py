@@ -287,12 +287,29 @@ class LogVarianceForecaster(VolatilityForecaster):
     def _fit(c: float) -> VolatilityFit:
         return VolatilityFit(params={"c": c}, dist="normal")
 
-    def _predict(self, series: list[np.ndarray], h: int) -> np.ndarray:
-        """Forecasts of log(y**2), one row per series, in one call."""
+    def _daily_model(self, z: np.ndarray) -> Forecaster:
+        """Level model run on the window of each day, in one batched call.
+
+        Args:
+            z (np.ndarray): log(y**2) of the days before the first forecast
+                of the batch; a model that chooses its specification
+                (e.g. the order of an ARIMA) chooses it there, once.
+
+        Returns:
+            The level model itself by default.
+        """
+        return self.base
+
+    def _predict(
+        self, series: list[np.ndarray], h: int, model: Forecaster | None = None
+    ) -> np.ndarray:
+        """Forecasts of log(y**2), one row per series, in one call of `model`
+        (default: the level model)."""
+        model = self.base if model is None else model
         named = [(f"w{k:05d}", z[-self.context :]) for k, z in enumerate(series)]
-        fcst = self.base.forecast(self._frame(named), h=h, freq="D")
+        fcst = model.forecast(self._frame(named), h=h, freq="D")
         fcst = fcst.sort_values(["unique_id", "ds"])
-        return fcst[self.base.alias].to_numpy().reshape(len(series), h)
+        return fcst[model.alias].to_numpy().reshape(len(series), h)
 
     @staticmethod
     def _smearing(y_days: np.ndarray, pred_days: np.ndarray) -> float:
@@ -315,8 +332,11 @@ class LogVarianceForecaster(VolatilityForecaster):
             # Every forecast, calibration days included, uses the n - m days
             # before it: the batched one-step forecasts give the same numbers.
             span = n - m
+            model = self._daily_model(log_squares(y[:span])[0])
             pred_all = self._predict(
-                [log_squares(y[e - span : e])[0] for e in range(n - m, n + 1)], h
+                [log_squares(y[e - span : e])[0] for e in range(n - m, n + 1)],
+                h,
+                model,
             )
             c = self._smearing(y[n - m :], pred_all[:-1, 0])
             pred = pred_all[-1]
@@ -368,7 +388,8 @@ class LogVarianceForecaster(VolatilityForecaster):
         try:
             if self.batch_one_step:
                 series = [log_squares(y[j - span : j])[0] for j in days]
-                pred = self._predict(series, 1)[:, 0]
+                model = self._daily_model(series[0])
+                pred = self._predict(series, 1, model)[:, 0]
             else:
                 pred = self._refit_predict(y, len(days), span)
             for i in range(n_test):

@@ -14,6 +14,9 @@ from statsforecast.models import (
     ADIDA as _ADIDA,
 )
 from statsforecast.models import (
+    ARIMA as _ARIMA,
+)
+from statsforecast.models import (
     IMAPA as _IMAPA,
 )
 from statsforecast.models import (
@@ -295,6 +298,43 @@ class AutoARIMA(Forecaster):
         self.alias = alias
         self.prediction_intervals = prediction_intervals
 
+    def statsforecast_model(self, season_length: int) -> _AutoARIMA:
+        """The statsforecast AutoARIMA, with this wrapper's settings."""
+        return _AutoARIMA(
+            d=self.d,
+            D=self.D,
+            max_p=self.max_p,
+            max_q=self.max_q,
+            max_P=self.max_P,
+            max_Q=self.max_Q,
+            max_order=self.max_order,
+            max_d=self.max_d,
+            max_D=self.max_D,
+            start_p=self.start_p,
+            start_q=self.start_q,
+            start_P=self.start_P,
+            start_Q=self.start_Q,
+            stationary=self.stationary,
+            seasonal=self.seasonal,
+            ic=self.ic,
+            stepwise=self.stepwise,
+            nmodels=self.nmodels,
+            trace=self.trace,
+            approximation=self.approximation,
+            method=self.method,
+            truncate=self.truncate,
+            test=self.test,
+            test_kwargs=self.test_kwargs,
+            seasonal_test=self.seasonal_test,
+            seasonal_test_kwargs=self.seasonal_test_kwargs,
+            allowdrift=self.allowdrift,
+            allowmean=self.allowmean,
+            blambda=self.blambda,
+            biasadj=self.biasadj,
+            season_length=season_length,
+            alias=self.alias,
+        )
+
     def forecast(
         self,
         df: pd.DataFrame,
@@ -352,40 +392,7 @@ class AutoARIMA(Forecaster):
         inferred_freq = self._maybe_infer_freq(df, freq)
         season_length = self._maybe_get_seasonality(inferred_freq)
         fcst_df = run_statsforecast_model(
-            model=_AutoARIMA(
-                d=self.d,
-                D=self.D,
-                max_p=self.max_p,
-                max_q=self.max_q,
-                max_P=self.max_P,
-                max_Q=self.max_Q,
-                max_order=self.max_order,
-                max_d=self.max_d,
-                max_D=self.max_D,
-                start_p=self.start_p,
-                start_q=self.start_q,
-                start_P=self.start_P,
-                start_Q=self.start_Q,
-                stationary=self.stationary,
-                seasonal=self.seasonal,
-                ic=self.ic,
-                stepwise=self.stepwise,
-                nmodels=self.nmodels,
-                trace=self.trace,
-                approximation=self.approximation,
-                method=self.method,
-                truncate=self.truncate,
-                test=self.test,
-                test_kwargs=self.test_kwargs,
-                seasonal_test=self.seasonal_test,
-                seasonal_test_kwargs=self.seasonal_test_kwargs,
-                allowdrift=self.allowdrift,
-                allowmean=self.allowmean,
-                blambda=self.blambda,
-                biasadj=self.biasadj,
-                season_length=season_length,
-                alias=self.alias,
-            ),
+            model=self.statsforecast_model(season_length),
             df=df,
             h=h,
             freq=inferred_freq,
@@ -1739,14 +1746,55 @@ class ZeroModel(Forecaster):
         return fcst_df
 
 
+class _StatsForecastLevel:
+    """A statsforecast model run like a level model of TimeCopilot."""
+
+    def __init__(self, model: StatsForecastModel):
+        self.model = model
+        self.alias = model.alias
+
+    def forecast(self, df: pd.DataFrame, h: int, freq: str | None = None):
+        return run_statsforecast_model(self.model, df, h, freq, None, None)
+
+
 class AutoARIMAVol(LogVarianceForecaster):
-    """AutoARIMA on log(r**2), for the variance target."""
+    """AutoARIMA on log(r**2), for the variance target.
+
+    Box-Jenkins scheme: AutoARIMA identifies the order once, on the days
+    before the first forecast; the window of each day is then re-estimated
+    with that order (statsforecast ARIMA), instead of a new order search for
+    each day. The order chosen is kept in `selected_order_`.
+    """
 
     supported_targets = frozenset({"variance"})
     optional = False
 
     def __init__(self, alias: str = "AutoARIMAVol", context: int = 1024, **kwargs):
         super().__init__(AutoARIMA(**kwargs), alias, context)
+
+    def _daily_model(self, z: np.ndarray) -> _StatsForecastLevel:
+        season_length = self.base._maybe_get_seasonality("D")
+        fit = self.base.statsforecast_model(season_length).fit(z[-self.context :])
+        # statsforecast keeps the order as R's arima does: (p, q, P, Q, s, d, D)
+        p, q, P, Q, s, d, D = fit.model_["arma"]
+        coef = fit.model_["coef"]
+        self.selected_order_ = {
+            "order": (p, d, q),
+            "seasonal_order": (P, D, Q),
+            "season_length": s,
+        }
+        return _StatsForecastLevel(
+            _ARIMA(
+                order=(p, d, q),
+                seasonal_order=(P, D, Q),
+                season_length=s,
+                include_mean="intercept" in coef,
+                include_drift="drift" in coef,
+                blambda=self.base.blambda,
+                biasadj=self.base.biasadj,
+                alias=self.base.alias,
+            )
+        )
 
 
 class AutoETSVol(LogVarianceForecaster):

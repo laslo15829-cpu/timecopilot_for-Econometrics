@@ -319,6 +319,65 @@ def granger_pvalue(y, x) -> tuple[float, int, bool]:
     return float(test.pvalue), lags, diff
 
 
+MAX_INTEGRATION = 2
+"""Highest order of integration tested (I(2) covers prices in levels with a
+changing growth rate; macroeconomic series are rarely beyond)."""
+
+
+def integration_order(x) -> int:
+    """Number of differences after which the ADF test (arch) rejects a unit
+    root at SIGNIFICANCE, at most MAX_INTEGRATION."""
+    from arch.unitroot import ADF
+
+    x = np.asarray(x, float)
+    for d in range(MAX_INTEGRATION):
+        if ADF(np.diff(x, n=d) if d else x).pvalue <= SIGNIFICANCE:
+            return d
+    return MAX_INTEGRATION
+
+
+def toda_yamamoto_pvalue(y, x) -> tuple[float, int, int]:
+    """Toda-Yamamoto (1995) test of "x does not cause y", valid whatever the
+    orders of integration and cointegration: a VAR in levels with p + d_max
+    lags (p chosen by AIC up to Schwert's maximum lag, d_max the highest order
+    of integration of the two series), and a Wald test (chi-squared) on the
+    first p lags of x only in the equation of y (statsmodels OLS). Returns
+    the p-value, p and d_max."""
+    import statsmodels.api as sm
+    from statsmodels.tsa.api import VAR
+
+    from ..models.econometrics import schwert_lags
+
+    y = np.asarray(y, float)
+    x = np.asarray(x, float)
+    d_max = max(integration_order(y), integration_order(x))
+    levels = np.column_stack([y, x])
+    p = max(VAR(levels).fit(maxlags=schwert_lags(len(y)), ic="aic").k_ar, 1)
+    k = p + d_max
+    frame = pd.DataFrame({"y": y, "x": x})
+    lags = pd.concat(
+        {f"{c}_L{i}": frame[c].shift(i) for c in ("y", "x") for i in range(1, k + 1)},
+        axis=1,
+    )
+    data = pd.concat([frame["y"], lags], axis=1).dropna()
+    res = sm.OLS(data["y"], sm.add_constant(data.drop(columns="y"))).fit()
+    test = res.wald_test(
+        ", ".join(f"x_L{i} = 0" for i in range(1, p + 1)), scalar=True, use_f=False
+    )
+    return float(test.pvalue), p, d_max
+
+
+def _granger_line(y, x) -> str:
+    """Both Granger tests of "x does not cause y", as one line."""
+    p, lags, diff = granger_pvalue(y, x)
+    how = "first differences" if diff else "levels"
+    ty, p_ty, d_max = toda_yamamoto_pvalue(y, x)
+    return (
+        f"p={p:.3f} ({lags} lag(s), {how}); Toda-Yamamoto p={ty:.3f} "
+        f"({p_ty} lag(s) + {d_max} extra)"
+    )
+
+
 def granger_summary(df: pd.DataFrame, exog_df: pd.DataFrame) -> str:
     """Granger test of each exogenous column against y, per series."""
     data = df.merge(exog_df, on=["unique_id", "ds"])
@@ -326,9 +385,7 @@ def granger_summary(df: pd.DataFrame, exog_df: pd.DataFrame) -> str:
     lines = ['Granger causality (null: "x does not cause y"):']
     for uid, s in data.groupby("unique_id", sort=False):
         for c in cols:
-            p, lags, diff = granger_pvalue(s["y"], s[c])
-            how = "first differences" if diff else "levels"
-            lines.append(f"{uid}: {c} p={p:.3f} ({lags} lag(s), {how})")
+            lines.append(f"{uid}: {c} {_granger_line(s['y'], s[c])}")
     return "\n".join(lines)
 
 
@@ -340,7 +397,5 @@ def granger_pairs(df: pd.DataFrame) -> str:
     for a in wide.columns:
         for b in wide.columns:
             if a != b:
-                p, lags, diff = granger_pvalue(wide[a], wide[b])
-                how = "first differences" if diff else "levels"
-                lines.append(f"{b} -> {a}: p={p:.3f} ({lags} lag(s), {how})")
+                lines.append(f"{b} -> {a}: {_granger_line(wide[a], wide[b])}")
     return "\n".join(lines)

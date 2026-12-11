@@ -6,6 +6,9 @@ The models are used only through the VolatilityForecaster contract:
 `forecast`, `fits_` and `one_step_variance`.
 """
 
+import multiprocessing
+import time
+
 import numpy as np
 import pandas as pd
 from utilsforecast.evaluation import evaluate
@@ -39,6 +42,9 @@ forecasts their conditional variance. This overrides the system prompt:
   better), not MASE.
 - is_better_than_seasonal_naive means: the selected model beats EWMA in QLIKE.
 - Start with variance_diagnostics_tool instead of tsfeatures_tool.
+- cross_validation_tool always compares every model that is not optional.
+  Optional models (ML, neural, foundation; slower, skipped past the time
+  budget): {optional}. Name some of them only to add them to the comparison.
 - cross_validation_tool compares one-day-ahead forecasts over the selection
   period (the days just before the backtest period) and returns
   Diebold-Mariano p-values and the Model Confidence Set.
@@ -57,7 +63,7 @@ forecasts their conditional variance. This overrides the system prompt:
   period is given in their output.
 """.replace("{level}", f"{100 * (1 - ALPHA):g}")
 """What the LLM is told on top of the system prompt ({models}: the variance
-models available)."""
+models available; {optional}: the optional ones among them)."""
 QUERY_NOTE = (
     "\nTarget: VARIANCE. eval_df holds QLIKE (lower is better), "
     "not MASE; the baseline is EWMA. Quote only numbers present "
@@ -66,6 +72,9 @@ QUERY_NOTE = (
 """Added to the tables given to the question agent."""
 TEST_DAYS = 250
 """One-day-ahead forecasts used to compare and backtest the models."""
+TIME_BUDGET = 7 * 60
+"""Default seconds for a comparison. The models that are not optional always
+run; an optional model starts only while the comparison has spent less."""
 
 
 def _periods(df: pd.DataFrame) -> tuple[int, int]:
@@ -133,38 +142,86 @@ def score(forecast_df, train_df, models, seasonality=None) -> pd.DataFrame:
     return evaluate(df=forecast_df, train_df=train_df, metrics=[qlike], models=models)
 
 
-def one_step_cv(df, models, n_test: int) -> pd.DataFrame:
-    """unique_id, ds, cutoff, y and one column per model, for the last n_test days."""
+def _one_step_all(model, ys: list[np.ndarray], n_test: int) -> list[np.ndarray]:
+    """One-day-ahead forecasts of one model for each series (run in a child
+    process for the optional models, see one_step_cv)."""
+    return [model.one_step_variance(y, n_test)[0] for y in ys]
+
+
+def _within(model, ys: list[np.ndarray], n_test: int, seconds: float):
+    """_one_step_all in a separate process, stopped after `seconds`: the
+    forecasts, or None if the time ran out. A spawned process, so that a GPU
+    already used by the parent works in the child."""
+    pool = multiprocessing.get_context("spawn").Pool(1)
+    try:
+        return pool.apply_async(_one_step_all, (model, ys, n_test)).get(seconds)
+    except multiprocessing.TimeoutError:
+        return None
+    finally:
+        pool.terminate()
+
+
+def one_step_cv(
+    df, models, n_test: int, time_budget: float = float("inf")
+) -> tuple[pd.DataFrame, list[str]]:
+    """unique_id, ds, cutoff, y and one column per model, for the last n_test days.
+
+    The models that are not `optional` run first, all of them. The optional
+    ones run next, in the order given, each in a separate process stopped
+    when the whole comparison reaches `time_budget` seconds; those stopped
+    or not started are skipped. With no limit, they run in this process.
+
+    Returns:
+        The forecasts, and the aliases of the skipped models.
+    """
+    series = [s for _, s in df.groupby("unique_id", sort=False)]
     frames = []
-    for _, series in df.groupby("unique_id", sort=False):
-        y = series["y"].to_numpy(dtype=float)
-        out = series.iloc[-n_test:][["unique_id", "ds"]].copy()
-        out["cutoff"] = series["ds"].iloc[-n_test - 1 : -1].to_numpy()
-        out["y"] = y[-n_test:]
-        for model in models:
-            out[model.alias] = model.one_step_variance(y, n_test)[0]
+    for s in series:
+        out = s.iloc[-n_test:][["unique_id", "ds"]].copy()
+        out["cutoff"] = s["ds"].iloc[-n_test - 1 : -1].to_numpy()
+        out["y"] = s["y"].to_numpy(dtype=float)[-n_test:]
         frames.append(out)
-    return pd.concat(frames, ignore_index=True)
+    ordered = sorted(models, key=lambda m: getattr(m, "optional", False))
+    ys = [s["y"].to_numpy(dtype=float) for s in series]
+    skipped, start = [], time.perf_counter()
+    for model in ordered:
+        left = time_budget - (time.perf_counter() - start)
+        if not getattr(model, "optional", False) or left == float("inf"):
+            preds = _one_step_all(model, ys, n_test)
+        else:
+            preds = _within(model, ys, n_test, left) if left > 0 else None
+        if preds is None:
+            skipped.append(model.alias)
+            continue
+        for out, pred in zip(frames, preds, strict=True):
+            out[model.alias] = pred
+    return pd.concat(frames, ignore_index=True), skipped
 
 
-def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
+def compare(
+    dataset, models, time_budget: float | None = None
+) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
     """QLIKE of one-day-ahead forecasts over the backtest period, with
     Diebold-Mariano and MCS. Short series (< 300 days): cross-validation.
+    `time_budget`: seconds for the comparison (see one_step_cv); None:
+    TIME_BUDGET.
 
     Returns:
         eval_df, the one-day-ahead forecasts (None for the fallback) and the
         text of the tests.
     """
-    aliases = [m.alias for m in models]
     n_sel, n_bt = _periods(dataset.df)
+    budget = TIME_BUDGET if time_budget is None else time_budget
+    skipped: list[str] = []
     if n_bt < 50:
         cv = TimeCopilotForecaster(models=models).cross_validation(
             df=dataset.df, h=dataset.h, freq=dataset.freq
         )
     elif n_sel:
-        cv = one_step_cv(_drop_last(dataset.df, n_bt), models, n_sel)
+        cv, skipped = one_step_cv(_drop_last(dataset.df, n_bt), models, n_sel, budget)
     else:
-        cv = one_step_cv(dataset.df, models, n_bt)
+        cv, skipped = one_step_cv(dataset.df, models, n_bt, budget)
+    aliases = [m.alias for m in models if m.alias not in skipped]
     eval_df = score(cv, dataset.df, aliases)
     eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
     if n_bt < 50:
@@ -177,6 +234,10 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
         + "\n"
         + mcs_summary(cv, aliases)
     )
+    if skipped:
+        note += (
+            f"\nNot compared (time budget of {budget:g} s spent): {', '.join(skipped)}."
+        )
     return eval_df, cv, note
 
 

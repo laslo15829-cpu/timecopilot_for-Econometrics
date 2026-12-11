@@ -892,13 +892,14 @@ def _inference(res) -> dict:
     }
 
 
-def _arch_fit(res, spec: dict) -> VolatilityFit:
+def _arch_fit(res, spec: dict, mean_forecast=()) -> VolatilityFit:
     """The VolatilityFit of an estimated arch model."""
     params = {k: float(v) for k, v in res.params.items()}
     return VolatilityFit(
         params=params,
         dist=spec["dist"],
         persistence=_persistence(spec["vol"], spec["power"], params),
+        mean_forecast=tuple(float(m) for m in mean_forecast),
         **_inference(res),
     )
 
@@ -977,7 +978,8 @@ class GARCH(VolatilityForecaster):
             random_state=np.random.RandomState(0),
             reindex=False,
         )
-        self._last_fit = _arch_fit(res, spec)
+        mean = () if self.mean == "Zero" else fcst.mean.to_numpy()[-1]
+        self._last_fit = _arch_fit(res, spec, mean)
         return fcst.variance.to_numpy()[-1]
 
 
@@ -1042,6 +1044,94 @@ class HARCH(GARCH):
         super().__init__(
             vol="HARCH", p=lags or [1, 5, 22], dist=dist, alias=alias, **kwargs
         )
+
+
+class ARGARCH(GARCH):
+    """AR(1)-GARCH(1,1): constant plus first-order autoregression in the mean
+    of the returns, GARCH(1,1) variance (arch ARX mean)."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self, lags: int = 1, dist: str = "t", alias: str = "ARGARCH", **kwargs
+    ):
+        super().__init__(mean="AR", lags=lags, dist=dist, alias=alias, **kwargs)
+
+
+class HARGARCH(GARCH):
+    """HAR-GARCH(1,1): the mean of the returns depends on their averages over
+    1, 5 and 22 days (arch HARX mean, Corsi's lags), GARCH(1,1) variance."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self,
+        lags: list[int] | None = None,
+        dist: str = "t",
+        alias: str = "HARGARCH",
+        **kwargs,
+    ):
+        super().__init__(
+            mean="HAR", lags=lags or [1, 5, 22], dist=dist, alias=alias, **kwargs
+        )
+
+
+class GARCHInMean(VolatilityForecaster):
+    """GARCH(1,1)-in-mean (Engle, Lilien and Robins, 1987): the expected
+    return is c + kappa * sigma**2, a risk premium (arch ARCHInMean).
+
+    arch estimates the model but does not forecast it: the variance path is
+    forecast by arch's own GARCH process (`volatility.forecast`) from the
+    estimated parameters and residuals, and the mean follows from it.
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, form: str = "var", dist: str = "t", alias: str = "GARCHInMean"):
+        """
+        Args:
+            form (str): "var" (kappa * sigma**2), "vol" (kappa * sigma) or
+                "log" (kappa * log sigma**2), as in arch.
+            dist (str): Innovations: "normal", "t", "skewt", "ged".
+            alias (str): Name of the forecast column.
+        """
+        self.form = form
+        self.dist = dist
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        model = arch_univariate.ARCHInMean(
+            y,
+            volatility=arch_univariate.GARCH(),
+            distribution=_ARCH_DISTS[self.dist](),
+            form=self.form,
+        )
+        res = model.fit(disp="off", show_warning=False)
+        if res.convergence_flag != 0:
+            raise RuntimeError(f"{self.alias} estimation did not converge")
+        vol = model.volatility
+        n_mean = model.num_params
+        vol_params = res.params.iloc[n_mean : n_mean + vol.num_params].to_numpy()
+        resid = np.asarray(res.resid)
+        variance = vol.forecast(
+            vol_params,
+            resid,
+            vol.backcast(resid),
+            vol.variance_bounds(resid),
+            start=len(y) - 1,
+            horizon=h,
+        ).forecasts[-1]
+        premium = {"var": variance, "vol": np.sqrt(variance), "log": np.log(variance)}
+        mean = res.params["Const"] + res.params["kappa"] * premium[self.form]
+        params = {k: float(v) for k, v in res.params.items()}
+        self._last_fit = VolatilityFit(
+            params=params,
+            dist=self.dist,
+            persistence=params["alpha[1]"] + params["beta[1]"],
+            mean_forecast=tuple(float(m) for m in mean),
+            **_inference(res),
+        )
+        return variance
 
 
 # arch distribution class of each `dist` name of arch_model.

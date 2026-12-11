@@ -1371,6 +1371,8 @@ class TimeCopilot:
         for field, text in spec.factual_text(result).items():
             setattr(result.output, field, text)
         result.report = spec.report(result)
+        if self.dataset.target_note:
+            result.report = f"> {self.dataset.target_note}\n\n{result.report}"
         return result
 
     def _should_rerun_workflow(self, h: int | None, freq: str | None) -> bool:

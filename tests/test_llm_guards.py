@@ -169,3 +169,21 @@ def test_query_answer_with_a_number_of_the_raw_series_is_fixed():
     value = f"{tc.dataset.df['y'].iloc[10]:.6f}"
     answer, _ = _ask(tc, [f"GARCH is best. Its persistence is {value}."])
     assert answer == "GARCH is best."
+
+
+def test_target_note_opens_the_report(monkeypatch):
+    import test_variance_target as variance
+    from pydantic_ai.models.function import FunctionModel
+
+    from timecopilot.utils.experiment_handler import ExperimentDatasetParser
+
+    note = "Target 'variance' taken from the target argument, but ..."
+    monkeypatch.setattr(
+        ExperimentDatasetParser,
+        "_resolve_target",
+        staticmethod(lambda explicit, query, llm: ("variance", note)),
+    )
+    llm, _ = variance._scripted_llm()
+    tc = TimeCopilot(llm=FunctionModel(llm))
+    result = tc.analyze(df=variance._returns(), h=5, freq="D", target="variance")
+    assert result.report.startswith(f"> {note}\n\n")

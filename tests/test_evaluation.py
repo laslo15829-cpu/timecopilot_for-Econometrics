@@ -1,5 +1,8 @@
+import warnings
+
 import numpy as np
 import pandas as pd
+import pytest
 from arch.univariate import GARCH as GARCHVol
 from arch.univariate import StudentsT, ZeroMean
 
@@ -264,6 +267,58 @@ def test_history_leaves_out_the_evaluation_days():
     variance, mean = _dataset(800), _dataset(800, "mean")
     assert len(TARGETS["variance"].history(variance)) == 300  # 800 - 250 - 250
     assert len(TARGETS["mean"].history(mean)) == 775  # 800 - N_WINDOWS * h
+
+
+def _resolve(explicit, query, llm):
+    return ExperimentDatasetParser._resolve_target(explicit, query, llm)
+
+
+def test_target_conflict_warns_and_keeps_the_priority():
+    with pytest.warns(UserWarning, match="the query's keywords names 'variance'"):
+        target, note = _resolve("mean", "Forecast the volatility", None)
+    assert target == "mean"
+    assert "target argument" in note
+    with pytest.warns(UserWarning, match="LLM's reading of the query names 'mean'"):
+        target, _ = _resolve(None, "Forecast the volatility", "mean")
+    assert target == "variance"
+    with pytest.warns(UserWarning, match="LLM's reading of the query names 'mean'"):
+        target, _ = _resolve("variance", "How risky is it?", "mean")
+    assert target == "variance"
+
+
+@pytest.mark.parametrize(
+    ("explicit", "query", "llm", "expected"),
+    [
+        ("variance", "Forecast the volatility", "variance", "variance"),
+        (None, "Forecast sales for 12 months", None, "mean"),
+        (None, None, None, "mean"),
+        (" Variance ", None, "nonsense", "variance"),
+        (None, "How risky is it?", "variance", "variance"),
+    ],
+)
+def test_target_without_conflict_is_silent(explicit, query, llm, expected):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        target, note = _resolve(explicit, query, llm)
+    assert (target, note) == (expected, "")
+
+
+def test_unknown_explicit_target_raises():
+    with pytest.raises(ValueError, match="target must be one of"):
+        _resolve("volatility", None, None)
+
+
+def test_target_note_reaches_the_dataset():
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2024-01-01", periods=300), "y": 0.0}
+    )
+    params = DatasetParams(freq="B", h=5, seasonality=5, target=None)
+    with pytest.warns(UserWarning):
+        ds = ExperimentDatasetParser._finalize_params(
+            params, df, "mean", "Forecast the volatility"
+        )
+    assert ds.target == "mean"
+    assert "'variance'" in ds.target_note
 
 
 def _returns_df(n=1500):

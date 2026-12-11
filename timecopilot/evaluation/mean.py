@@ -10,7 +10,7 @@ from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
-from .measures import check_no_nan, dm_summary, mcs_summary
+from .measures import check_no_nan, dm_summary, granger_summary, mcs_summary
 
 BASELINE = "SeasonalNaive"
 METRIC = "MASE"
@@ -208,6 +208,7 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
             "the score of the chosen model is optimistic."
         ),
         exog_text(dataset, models),
+        granger_summary(train, dataset.exog_df) if dataset.exog_df is not None else "",
         dm_summary(sel, eval_df, aliases, BASELINE, dataset.h, losses=losses),
         mcs_summary(sel, aliases, losses=losses),
         diagnostics(train, dataset.seasonality),
@@ -241,7 +242,11 @@ def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
         freq=dataset.freq,
         X_df=dataset.X_df if exog else None,
     )
-    return fcst_df, None, exog_text(dataset, [model])
+    return (
+        fcst_df,
+        None,
+        "\n".join(filter(None, [exog_text(dataset, [model]), model.inference_text()])),
+    )
 
 
 def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:

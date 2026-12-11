@@ -38,6 +38,7 @@ from .evaluation import TARGETS, get_target
 from .forecaster import Forecaster
 from .models import foundation
 from .models.adapters.sktime import SKTimeAdapter
+from .models.econometrics import ARDL, SARIMAX, UnobservedComponentsX
 from .models.ml import (
     AutoCatboostVol,
     AutoElasticNetVol,
@@ -109,6 +110,10 @@ DEFAULT_MODELS: list[Forecaster] = [
     Theta(),
     ZeroModel(),
     Prophet(),
+    # econometric models of the level, with exogenous regressors (statsmodels)
+    SARIMAX(),
+    ARDL(),
+    UnobservedComponentsX(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [

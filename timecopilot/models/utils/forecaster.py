@@ -38,6 +38,11 @@ class Forecaster(_Forecaster):
     """True for the Auto models, which choose a specification (ARIMA order,
     ETS components...) before estimating it: see `fixed_specification`."""
 
+    def inference_text(self) -> str:
+        """The estimated coefficients with their standard errors and p-values,
+        as text, after a forecast ("" for the models that give none)."""
+        return ""
+
     def fixed_specification(
         self, y: np.ndarray, freq: str, X: np.ndarray | None = None
     ) -> "Forecaster":

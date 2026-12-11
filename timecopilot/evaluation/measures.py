@@ -277,3 +277,45 @@ def looks_like_prices(y) -> bool:
     if len(y) < 3 or not (y > 0).all():
         return False
     return bool(np.corrcoef(y[:-1], y[1:])[0, 1] > 0.9)
+
+
+# --- Granger causality -------------------------------------------------------
+
+SIGNIFICANCE = 0.05
+"""Level of the unit-root test that decides whether to difference before a
+Granger test."""
+
+
+def granger_pvalue(y, x) -> tuple[float, int, bool]:
+    """p-value of the Granger test "x does not cause y" (statsmodels VAR,
+    test_causality, F form), the lag order chosen by AIC up to Schwert's
+    maximum lag, and whether the series were differenced (when the ADF test
+    does not reject a unit root in either)."""
+    from arch.unitroot import ADF
+    from statsmodels.tsa.api import VAR
+
+    from ..models.econometrics import schwert_lags
+
+    data = np.column_stack([np.asarray(y, float), np.asarray(x, float)])
+    diff = any(ADF(data[:, k]).pvalue > SIGNIFICANCE for k in range(2))
+    if diff:
+        data = np.diff(data, axis=0)
+    res = VAR(data).fit(maxlags=schwert_lags(len(data)), ic="aic")
+    lags = max(res.k_ar, 1)
+    if res.k_ar == 0:
+        res = VAR(data).fit(1)
+    test = res.test_causality(caused=0, causing=[1], kind="f")
+    return float(test.pvalue), lags, diff
+
+
+def granger_summary(df: pd.DataFrame, exog_df: pd.DataFrame) -> str:
+    """Granger test of each exogenous column against y, per series."""
+    data = df.merge(exog_df, on=["unique_id", "ds"])
+    cols = [c for c in exog_df.columns if c not in ("unique_id", "ds")]
+    lines = ['Granger causality (null: "x does not cause y"):']
+    for uid, s in data.groupby("unique_id", sort=False):
+        for c in cols:
+            p, lags, diff = granger_pvalue(s["y"], s[c])
+            how = "first differences" if diff else "levels"
+            lines.append(f"{uid}: {c} p={p:.3f} ({lags} lag(s), {how})")
+    return "\n".join(lines)

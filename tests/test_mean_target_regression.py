@@ -151,6 +151,9 @@ def test_default_models_are_frozen():
         "Theta",
         "ZeroModel",
         "Prophet",
+        "SARIMAX",
+        "ARDL",
+        "UnobservedComponentsX",
     ]
 
 

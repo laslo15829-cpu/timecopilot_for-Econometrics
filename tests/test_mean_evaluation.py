@@ -84,7 +84,14 @@ def test_every_default_mean_model_declares_if_it_selects():
     from timecopilot.agent import DEFAULT_MODELS
 
     auto = {m.alias for m in DEFAULT_MODELS if m.selects_specification}
-    assert auto == {"AutoARIMA", "AutoETS", "AutoCES"}
+    assert auto == {
+        "AutoARIMA",
+        "AutoETS",
+        "AutoCES",
+        "SARIMAX",
+        "ARDL",
+        "UnobservedComponentsX",
+    }
     assert all(isinstance(m, Forecaster) for m in DEFAULT_MODELS)
 
 

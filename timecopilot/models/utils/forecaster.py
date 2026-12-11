@@ -38,6 +38,11 @@ class Forecaster(_Forecaster):
     """True for the Auto models, which choose a specification (ARIMA order,
     ETS components...) before estimating it: see `fixed_specification`."""
 
+    multivariate: ClassVar[bool] = False
+    """True for the models that forecast the series of a panel jointly (VAR,
+    VECM...): they need at least two series observed on the same dates, and
+    choose their specification once on all of them."""
+
     def inference_text(self) -> str:
         """The estimated coefficients with their standard errors and p-values,
         as text, after a forecast ("" for the models that give none)."""

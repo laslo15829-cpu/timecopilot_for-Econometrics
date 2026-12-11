@@ -1,17 +1,23 @@
-"""Evaluation of the mean target: MASE against SeasonalNaive, anomalies from
-the prediction intervals."""
+"""Evaluation of the mean target: MASE over rolling cross-validation windows
+against SeasonalNaive, Diebold-Mariano and MCS, anomalies from out-of-sample
+errors."""
 
 from functools import partial
 
+import numpy as np
 import pandas as pd
 from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
-from .measures import check_no_nan
+from .measures import check_no_nan, dm_summary, mcs_summary
 
 BASELINE = "SeasonalNaive"
 METRIC = "MASE"
+N_WINDOWS = 5
+"""Rolling cross-validation windows of h periods each. The first ones compare
+the models; the last one scores the chosen model on periods not used to
+choose it."""
 INSTRUCTIONS = ""
 """What the LLM is told on top of the system prompt ("" : nothing)."""
 QUERY_NOTE = ""
@@ -23,11 +29,53 @@ def check_input(df: pd.DataFrame) -> str:
     return ""
 
 
+def n_windows(dataset) -> int:
+    """N_WINDOWS, or fewer when the shortest series cannot hold them and still
+    keep two seasons (and at least h periods) for the first estimation."""
+    shortest = int(dataset.df.groupby("unique_id").size().min())
+    first_fit = max(2 * dataset.seasonality, dataset.h)
+    return int(np.clip((shortest - first_fit) // dataset.h, 1, N_WINDOWS))
+
+
 def history(dataset) -> pd.DataFrame:
-    """The series without the last h values, which the cross-validation
-    forecasts: the features use only this part."""
+    """The series before the first cross-validation window: the features,
+    the diagnostics and the choice of specification of the Auto models use
+    only this part."""
     df = dataset.df
-    return df[df.groupby("unique_id").cumcount(ascending=False) >= dataset.h]
+    n = n_windows(dataset) * dataset.h
+    return df[df.groupby("unique_id").cumcount(ascending=False) >= n]
+
+
+LJUNG_BOX_LAGS = 10
+"""Ljung-Box lags for a non-seasonal series (Hyndman and Athanasopoulos,
+Forecasting: Principles and Practice, section 5.4)."""
+
+
+def ljung_box_lags(seasonality: int, n: int) -> int:
+    """The textbook rule: 2m lags for a seasonal series of period m, else
+    LJUNG_BOX_LAGS, and at most n / 5."""
+    lags = 2 * seasonality if seasonality > 1 else LJUNG_BOX_LAGS
+    return max(1, min(lags, n // 5))
+
+
+def diagnostics(train: pd.DataFrame, seasonality: int) -> str:
+    """ADF, KPSS and Ljung-Box p-values of each series (before any window)."""
+    from arch.unitroot import ADF, KPSS
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+
+    lines = [
+        "Null hypotheses: adf unit root; kpss stationarity; "
+        "ljungbox no autocorrelation up to the lag shown."
+    ]
+    for uid, s in train.groupby("unique_id", sort=False):
+        y = s["y"].to_numpy(dtype=float)
+        lags = ljung_box_lags(seasonality, len(y))
+        lb = float(acorr_ljungbox(y, lags=[lags])["lb_pvalue"].iloc[0])
+        lines.append(
+            f"{uid}: adf p={ADF(y).pvalue:.3g}, kpss p={KPSS(y).pvalue:.3g}, "
+            f"ljungbox (lag {lags}) p={lb:.3g}"
+        )
+    return "\n".join(lines)
 
 
 def score(forecast_df, train_df, models, seasonality) -> pd.DataFrame:
@@ -37,18 +85,116 @@ def score(forecast_df, train_df, models, seasonality) -> pd.DataFrame:
     return evaluate(df=forecast_df, train_df=train_df, metrics=[metric], models=models)
 
 
-def compare(dataset, models) -> tuple[pd.DataFrame, None, str]:
-    """Cross-validation of the models: MASE averaged over the series.
+WINNER_CURSE = (
+    "The lowest score among several models on the same windows is optimistic "
+    "(the best of several noisy scores): the MCS lists the models that cannot "
+    "be told apart, and the last window gives a score measured after the choice."
+)
+
+
+def _cross_validation(dataset, models, n: int) -> pd.DataFrame:
+    """Rolling cross-validation of n windows. An Auto model chooses its
+    specification once per series, on the history before the first window,
+    and keeps it in every window (only the coefficients are re-estimated)."""
+    kwargs = {"h": dataset.h, "freq": dataset.freq, "n_windows": n}
+    plain = [m for m in models if not m.selects_specification]
+    auto = [m for m in models if m.selects_specification]
+    keys = ["unique_id", "ds", "cutoff", "y"]
+    parts = []
+    if plain:
+        cv = TimeCopilotForecaster(models=plain).cross_validation(
+            df=dataset.df, **kwargs
+        )
+        parts.append(cv.set_index(keys))
+    if auto:
+        per_series = []
+        for uid, train in history(dataset).groupby("unique_id", sort=False):
+            y = train["y"].to_numpy(dtype=float)
+            fixed = [m.fixed_specification(y, dataset.freq) for m in auto]
+            series = dataset.df[dataset.df["unique_id"] == uid]
+            per_series.append(
+                TimeCopilotForecaster(models=fixed).cross_validation(
+                    df=series, **kwargs
+                )
+            )
+        parts.append(pd.concat(per_series).set_index(keys))
+    return pd.concat(parts, axis=1).reset_index()
+
+
+def _add_scale(cv: pd.DataFrame, train: pd.DataFrame, seasonality: int):
+    """Add the MASE scale of each series: the in-sample MAE of the seasonal
+    naive forecast on the history (the part before the first window)."""
+    m = seasonality
+    scale = train.groupby("unique_id")["y"].apply(
+        lambda y: np.mean(np.abs(y.to_numpy()[m:] - y.to_numpy()[:-m]))
+    )
+    return cv.assign(scale=cv["unique_id"].map(scale).to_numpy())
+
+
+def _scaled_errors(cv: pd.DataFrame, models) -> pd.DataFrame:
+    """Absolute errors divided by the scale: the pointwise losses whose mean
+    over a series is its MASE."""
+    return pd.DataFrame(
+        {m: (np.abs(cv["y"] - cv[m]) / cv["scale"]).to_numpy() for m in models}
+    )
+
+
+def _selection(cv: pd.DataFrame, n: int):
+    """The windows that compare the models, and the last one (None when n
+    is 1: there is no window left after the choice)."""
+    if n == 1:
+        return cv, None
+    last = cv["cutoff"] == cv["cutoff"].max()
+    return cv[~last], cv[last]
+
+
+def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    """Rolling cross-validation of the models: MASE averaged over the series
+    and the comparison windows, Diebold-Mariano and MCS on the scaled errors,
+    and the ADF, KPSS and Ljung-Box tests of the history.
 
     Returns:
-        eval_df, no one-step forecasts (None), and no extra text ("").
+        eval_df (comparison windows only), the cross-validation forecasts of
+        every window (the last one scores the chosen model), and the text of
+        the tests.
     """
-    cv = TimeCopilotForecaster(models=models).cross_validation(
-        df=dataset.df, h=dataset.h, freq=dataset.freq
-    )
+    n = n_windows(dataset)
+    train = history(dataset)
+    cv = _add_scale(_cross_validation(dataset, models, n), train, dataset.seasonality)
     aliases = [m.alias for m in models]
-    eval_df = score(cv, dataset.df, aliases, dataset.seasonality)
-    return eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True), None, ""
+    sel, _ = _selection(cv, n)
+    eval_df = score(sel.drop(columns="scale"), train, aliases, dataset.seasonality)
+    eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+    losses = _scaled_errors(sel, aliases)
+    windows = n - 1 if n > 1 else 1
+    note = [
+        f"MASE over {windows} rolling window(s) of {dataset.h} periods per series."
+        + (
+            " The last window is kept to score the chosen model."
+            if n > 1
+            else " The series is too short to keep a window after the choice: "
+            "the score of the chosen model is optimistic."
+        ),
+        dm_summary(sel, eval_df, aliases, BASELINE, dataset.h, losses=losses),
+        mcs_summary(sel, aliases, losses=losses),
+        diagnostics(train, dataset.seasonality),
+    ]
+    return eval_df, cv, "\n".join(note)
+
+
+def after_choice(cv: pd.DataFrame | None, model: str) -> str:
+    """MASE of the chosen model and of the baseline on the last window, which
+    was not used to choose ("" when there is no such window)."""
+    if cv is None or model not in cv.columns or cv["cutoff"].nunique() < 2:
+        return ""
+    _, last = _selection(cv, cv["cutoff"].nunique())
+    pair = list(dict.fromkeys([model, BASELINE]))
+    errors = _scaled_errors(last, pair).assign(unique_id=last["unique_id"].to_numpy())
+    scores = errors.groupby("unique_id")[pair].mean().mean()
+    text = f"{model} on the last window (not used to choose): MASE {scores[model]:.4f}"
+    if model != BASELINE:
+        text += f", against {scores[BASELINE]:.4f} for {BASELINE}"
+    return text + "."
 
 
 def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:

@@ -263,7 +263,7 @@ def test_history_leaves_out_the_evaluation_days():
 
     variance, mean = _dataset(800), _dataset(800, "mean")
     assert len(TARGETS["variance"].history(variance)) == 300  # 800 - 250 - 250
-    assert len(TARGETS["mean"].history(mean)) == 795  # 800 - h
+    assert len(TARGETS["mean"].history(mean)) == 775  # 800 - N_WINDOWS * h
 
 
 def _returns_df(n=1500):

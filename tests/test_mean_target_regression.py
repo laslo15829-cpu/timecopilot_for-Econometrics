@@ -302,11 +302,19 @@ def test_analyze_returns_the_expected_dataframes():
 
 def test_cross_validation_scores_are_unchanged():
     _, _, df, result = _run()
+    from timecopilot.evaluation import mean
+
+    # Changed on purpose in PR 11: rolling windows, the last one kept out of
+    # the comparison, MASE scaled on the history before the first window.
     dataset = ExperimentDataset(df=df, freq=FREQ, h=H, seasonality=SEASONALITY)
     models = [SeasonalNaive(), HistoricAverage()]
-    cv = TimeCopilotForecaster(models=models).cross_validation(df=df, h=H, freq=FREQ)
+    n = mean.n_windows(dataset)
+    cv = TimeCopilotForecaster(models=models).cross_validation(
+        df=df, h=H, freq=FREQ, n_windows=n
+    )
+    cv = cv[cv["cutoff"] < cv["cutoff"].max()]
     expected = (
-        dataset.evaluate_forecast_df(cv, models=CV_MODELS)
+        mean.score(cv, mean.history(dataset), CV_MODELS, SEASONALITY)
         .groupby(["metric"], as_index=False)
         .mean(numeric_only=True)
     )

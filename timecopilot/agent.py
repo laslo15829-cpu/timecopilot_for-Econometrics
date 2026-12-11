@@ -1261,6 +1261,7 @@ class TimeCopilot:
             spec = get_target(ctx.deps.target)
             (callable_model,) = self._pick_models(ctx.deps.target, [model])
             self.fcst_df, self.fits, note = spec.forecast(ctx.deps, callable_model)
+            self.forecast_note = note
             text = _transform_fcst_to_text(self.fcst_df)
             return f"{text}\n{note}" if note else text
 
@@ -1342,6 +1343,7 @@ class TimeCopilot:
         "fits",
         "cv_df",
         "compare_note",
+        "forecast_note",
         "eval_forecasters",
     )
 

@@ -415,6 +415,10 @@ def factual_text(result) -> dict[str, str]:
                 ],
             )
         )
+    if getattr(result, "forecast_note", None):
+        # the estimated model as written by the code (regressors, coefficients
+        # with standard errors and p-values, residual tests)
+        out["model_details"] = result.forecast_note
     if result.anomalies_df is not None:
         n = len(result.anomalies_df)
         out["anomaly_analysis"] = "; ".join(
@@ -436,6 +440,8 @@ def report(result) -> str:
         lines += ["```", result.eval_df.to_string(index=False), "```"]
     lines += [out.model_comparison, ""]
     lines += ["## Selected model", out.reason_for_selection, ""]
+    if getattr(result, "forecast_note", None):
+        lines += ["## Estimated model", result.forecast_note, ""]
     lines += ["## Forecast"]
     if result.fcst_df is not None:
         lines += ["```", result.fcst_df.to_string(index=False), "```"]

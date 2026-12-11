@@ -298,6 +298,26 @@ class AutoARIMA(Forecaster):
         self.alias = alias
         self.prediction_intervals = prediction_intervals
 
+    selects_specification = True
+
+    def fixed_specification(self, y: np.ndarray, freq: str) -> "FixedSpecification":
+        """The ARIMA order chosen by AutoARIMA on y, as a fixed-order ARIMA."""
+        season_length = self._maybe_get_seasonality(freq)
+        fit = self.statsforecast_model(season_length).fit(np.asarray(y, float))
+        # statsforecast keeps the order as R's arima does: (p, q, P, Q, s, d, D)
+        p, q, P, Q, s, d, D = fit.model_["arma"]
+        coef = fit.model_["coef"]
+        spec = {"order": (p, d, q), "seasonal_order": (P, D, Q), "season_length": s}
+        model = _ARIMA(
+            **spec,
+            include_mean="intercept" in coef,
+            include_drift="drift" in coef,
+            blambda=self.blambda,
+            biasadj=self.biasadj,
+            alias=self.alias,
+        )
+        return FixedSpecification(model, spec)
+
     def statsforecast_model(self, season_length: int) -> _AutoARIMA:
         """The statsforecast AutoARIMA, with this wrapper's settings."""
         return _AutoARIMA(
@@ -433,6 +453,17 @@ class AutoCES(Forecaster):
         self.alias = alias
         self.prediction_intervals = prediction_intervals
 
+    selects_specification = True
+
+    def fixed_specification(self, y: np.ndarray, freq: str) -> "FixedSpecification":
+        """The CES type chosen on y (N, S, P or F), kept fixed."""
+        season_length = self._maybe_get_seasonality(freq)
+        fit = _AutoCES(season_length=season_length, model=self.model).fit(
+            np.asarray(y, float)
+        )
+        spec = {"model": fit.model_["seasontype"], "season_length": season_length}
+        return FixedSpecification(_AutoCES(**spec, alias=self.alias), spec)
+
     def forecast(
         self,
         df: pd.DataFrame,
@@ -540,6 +571,28 @@ class AutoETS(Forecaster):
         self.phi = phi
         self.alias = alias
         self.prediction_intervals = prediction_intervals
+
+    selects_specification = True
+
+    def fixed_specification(self, y: np.ndarray, freq: str) -> "FixedSpecification":
+        """The ETS components chosen on y (error, trend, season, damping),
+        kept fixed: a fully specified model has nothing left to choose."""
+        season_length = self._maybe_get_seasonality(freq)
+        fit = _AutoETS(
+            season_length=season_length,
+            model=self.model,
+            damped=self.damped,
+            phi=self.phi,
+        ).fit(np.asarray(y, float))
+        error, trend, season, damped = fit.model_["components"]
+        spec = {
+            "model": error + trend + season,
+            "damped": damped == "D",
+            "season_length": season_length,
+        }
+        return FixedSpecification(
+            _AutoETS(**spec, phi=self.phi, alias=self.alias), spec
+        )
 
     def forecast(
         self,
@@ -1763,15 +1816,27 @@ class ZeroModel(Forecaster):
         return fcst_df
 
 
-class _StatsForecastLevel:
-    """A statsforecast model run like a level model of TimeCopilot."""
+class FixedSpecification(Forecaster):
+    """A statsforecast model whose specification is set: what an Auto model
+    becomes once it has chosen (see `Forecaster.fixed_specification`). It
+    only re-estimates the coefficients at each fit."""
 
-    def __init__(self, model: StatsForecastModel):
+    def __init__(self, model: StatsForecastModel, specification: dict):
         self.model = model
         self.alias = model.alias
+        self.specification = specification
+        """What was chosen (e.g. {"order": (1, 1, 1), ...}), for the report."""
 
-    def forecast(self, df: pd.DataFrame, h: int, freq: str | None = None):
-        return run_statsforecast_model(self.model, df, h, freq, None, None)
+    def forecast(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        level: list[int | float] | None = None,
+        quantiles: list[float] | None = None,
+    ) -> pd.DataFrame:
+        freq = self._maybe_infer_freq(df, freq)
+        return run_statsforecast_model(self.model, df, h, freq, level, quantiles)
 
 
 class AutoARIMAVol(LogVarianceForecaster):
@@ -1789,29 +1854,10 @@ class AutoARIMAVol(LogVarianceForecaster):
     def __init__(self, alias: str = "AutoARIMAVol", context: int = 1024, **kwargs):
         super().__init__(AutoARIMA(**kwargs), alias, context)
 
-    def _daily_model(self, z: np.ndarray) -> _StatsForecastLevel:
-        season_length = self.base._maybe_get_seasonality("D")
-        fit = self.base.statsforecast_model(season_length).fit(z[-self.context :])
-        # statsforecast keeps the order as R's arima does: (p, q, P, Q, s, d, D)
-        p, q, P, Q, s, d, D = fit.model_["arma"]
-        coef = fit.model_["coef"]
-        self.selected_order_ = {
-            "order": (p, d, q),
-            "seasonal_order": (P, D, Q),
-            "season_length": s,
-        }
-        return _StatsForecastLevel(
-            _ARIMA(
-                order=(p, d, q),
-                seasonal_order=(P, D, Q),
-                season_length=s,
-                include_mean="intercept" in coef,
-                include_drift="drift" in coef,
-                blambda=self.base.blambda,
-                biasadj=self.base.biasadj,
-                alias=self.base.alias,
-            )
-        )
+    def _daily_model(self, z: np.ndarray) -> FixedSpecification:
+        fixed = self.base.fixed_specification(z[-self.context :], "D")
+        self.selected_order_ = fixed.specification
+        return fixed
 
 
 class AutoETSVol(LogVarianceForecaster):

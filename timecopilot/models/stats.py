@@ -1002,7 +1002,9 @@ class ArchVolatility(VolatilityForecaster):
     estimated = True
     """False for a process with nothing to estimate (EWMA, RiskMetrics2006):
     its one-day-ahead forecasts are then the recursion over the whole sample,
-    each using only the returns before its day."""
+    each using only the returns before its day. The starting values of the
+    recursion (arch's backcast) are computed on the returns before the first
+    test day only."""
 
     def _process(self):
         """The arch volatility process."""
@@ -1033,7 +1035,11 @@ class ArchVolatility(VolatilityForecaster):
         if self.estimated:
             return super().one_step_variance(y, n_test)
         y = np.asarray(y, dtype=float)
-        res = self._model(y).fit(disp="off", show_warning=False)
+        # arch's default backcast weights the squared returns of the whole
+        # sample: for the slow EWMAs of RiskMetrics2006 (decays of hundreds of
+        # days) it reaches the test days. Computed on the days before them.
+        backcast = self._process().backcast(y[: len(y) - n_test])
+        res = self._model(y).fit(disp="off", show_warning=False, backcast=backcast)
         sigma2 = np.asarray(res.conditional_volatility) ** 2
         fit = VolatilityFit(
             params=self._fixed_params(), dist=self.dist, persistence=1.0
@@ -1737,6 +1743,7 @@ class AutoARIMAVol(LogVarianceForecaster):
     """AutoARIMA on log(r**2), for the variance target."""
 
     supported_targets = frozenset({"variance"})
+    optional = False
 
     def __init__(self, alias: str = "AutoARIMAVol", context: int = 1024, **kwargs):
         super().__init__(AutoARIMA(**kwargs), alias, context)
@@ -1746,6 +1753,7 @@ class AutoETSVol(LogVarianceForecaster):
     """AutoETS on log(r**2), for the variance target."""
 
     supported_targets = frozenset({"variance"})
+    optional = False
 
     def __init__(self, alias: str = "AutoETSVol", context: int = 1024, **kwargs):
         super().__init__(AutoETS(**kwargs), alias, context)
@@ -1755,6 +1763,7 @@ class AutoCESVol(LogVarianceForecaster):
     """AutoCES on log(r**2), for the variance target."""
 
     supported_targets = frozenset({"variance"})
+    optional = False
 
     def __init__(self, alias: str = "AutoCESVol", context: int = 1024, **kwargs):
         super().__init__(AutoCES(**kwargs), alias, context)
@@ -1764,6 +1773,7 @@ class ThetaVol(LogVarianceForecaster):
     """Theta on log(r**2), for the variance target."""
 
     supported_targets = frozenset({"variance"})
+    optional = False
 
     def __init__(self, alias: str = "ThetaVol", context: int = 1024, **kwargs):
         super().__init__(Theta(**kwargs), alias, context)
@@ -1773,6 +1783,7 @@ class DynamicOptimizedThetaVol(LogVarianceForecaster):
     """DynamicOptimizedTheta on log(r**2), for the variance target."""
 
     supported_targets = frozenset({"variance"})
+    optional = False
 
     def __init__(
         self, alias: str = "DynamicOptimizedThetaVol", context: int = 1024, **kwargs

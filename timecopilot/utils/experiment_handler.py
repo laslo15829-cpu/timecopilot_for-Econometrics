@@ -207,6 +207,7 @@ class ExperimentDatasetParser:
         df: pd.DataFrame,
         target: str | None = None,
         query: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> "ExperimentDataset":
         params.freq = params.freq or maybe_infer_freq(df, freq=None)
         params.seasonality = params.seasonality or get_seasonality(params.freq)
@@ -214,7 +215,17 @@ class ExperimentDatasetParser:
         params.target, note = ExperimentDatasetParser._resolve_target(
             target, query, params.target
         )
-        return ExperimentDataset(df=df, target_note=note, **params.dict())
+        y_df, exog_df, future, exog_note = split_exog(df, params.h, params.freq, X_df)
+        return ExperimentDataset(
+            df=y_df,
+            target_note=note,
+            exog_df=exog_df,
+            X_df=future,
+            exog_note=exog_note,
+            raw_df=df,
+            raw_X_df=X_df,
+            **params.dict(),
+        )
 
     @staticmethod
     def _resolve_target(
@@ -277,6 +288,7 @@ class ExperimentDatasetParser:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (
@@ -285,7 +297,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df, target, query)
+        return self._finalize_params(params, df, target, query, X_df)
 
     async def parse_async(
         self,
@@ -295,6 +307,7 @@ class ExperimentDatasetParser:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (
@@ -303,7 +316,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df, target, query)
+        return self._finalize_params(params, df, target, query, X_df)
 
 
 @dataclass
@@ -316,12 +329,29 @@ class ExperimentDataset:
     target_note: str = ""
     """Set when two readings of the input name different targets (see
     ExperimentDatasetParser._resolve_target); added to the report."""
+    exog_df: pd.DataFrame | None = None
+    """Exogenous columns aligned with `df` (unique_id, ds, then one column
+    each), None without exogenous variables. See `split_exog`."""
+    X_df: pd.DataFrame | None = None
+    """Their values over the h forecast periods (given by the user, or the
+    last h observed values when the columns are lagged by h)."""
+    exog_note: str = ""
+    """How the exogenous columns are used; added to the comparison text."""
+    raw_df: pd.DataFrame | None = None
+    """The input as given (with its exogenous columns), to analyze it again."""
+    raw_X_df: pd.DataFrame | None = None
+    """The future exogenous values as given by the user (None if not given)."""
     time_budget: float | None = None
     """Seconds allowed on top of the models always compared (None: no limit).
     Set by the agent."""
     deadline: float | None = None
     """time.perf_counter() value at the end of that budget, set by the
     comparison; the VaR backtest of an optional model stops there."""
+
+    @property
+    def input_df(self) -> pd.DataFrame:
+        """The input as given, with its exogenous columns (to analyze again)."""
+        return self.df if self.raw_df is None else self.raw_df
 
     def evaluate_forecast_df(
         self,

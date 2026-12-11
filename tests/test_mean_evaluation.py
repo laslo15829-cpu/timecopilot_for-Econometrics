@@ -56,9 +56,9 @@ def test_auto_models_choose_once_and_only_on_the_history(model, monkeypatch):
     calls = []
     original = type(model).fixed_specification
 
-    def spy(self, y, freq):
+    def spy(self, y, freq, X=None):
         calls.append(len(y))
-        return original(self, y, freq)
+        return original(self, y, freq, X)
 
     monkeypatch.setattr(type(model), "fixed_specification", spy)
     mean._cross_validation(ds, [model], mean.n_windows(ds))

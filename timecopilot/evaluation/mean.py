@@ -92,29 +92,61 @@ WINNER_CURSE = (
 )
 
 
+def uses_exog(dataset, model) -> bool:
+    """Whether the model gets the exogenous columns of the dataset."""
+    return dataset.exog_df is not None and model.supports_native_futr_exog()
+
+
+def with_exog(dataset) -> pd.DataFrame:
+    """The series with its exogenous columns (the series alone without)."""
+    if dataset.exog_df is None:
+        return dataset.df
+    return dataset.df.merge(dataset.exog_df, on=["unique_id", "ds"], how="left")
+
+
+def exog_text(dataset, models) -> str:
+    """Which models use the exogenous columns ("" without any)."""
+    if dataset.exog_df is None:
+        return ""
+    used = [m.alias for m in models if uses_exog(dataset, m)]
+    alone = [m.alias for m in models if not uses_exog(dataset, m)]
+    return (
+        f"{dataset.exog_note} Used by: {', '.join(used) or 'none'}; "
+        f"compared on y alone: {', '.join(alone) or 'none'}."
+    )
+
+
 def _cross_validation(dataset, models, n: int) -> pd.DataFrame:
     """Rolling cross-validation of n windows. An Auto model chooses its
     specification once per series, on the history before the first window,
-    and keeps it in every window (only the coefficients are re-estimated)."""
+    and keeps it in every window (only the coefficients are re-estimated).
+    The models that take exogenous regressors get the exogenous columns."""
     kwargs = {"h": dataset.h, "freq": dataset.freq, "n_windows": n}
-    plain = [m for m in models if not m.selects_specification]
-    auto = [m for m in models if m.selects_specification]
+    full = with_exog(dataset)
+    exog_cols = [c for c in full.columns if c not in ("unique_id", "ds", "y")]
     keys = ["unique_id", "ds", "cutoff", "y"]
     parts = []
-    if plain:
-        cv = TimeCopilotForecaster(models=plain).cross_validation(
-            df=dataset.df, **kwargs
-        )
-        parts.append(cv.set_index(keys))
-    if auto:
+    for exog in (False, True):
+        group = [m for m in models if uses_exog(dataset, m) == exog]
+        df = full if exog else dataset.df
+        plain = [m for m in group if not m.selects_specification]
+        auto = [m for m in group if m.selects_specification]
+        if plain:
+            cv = TimeCopilotForecaster(models=plain).cross_validation(df=df, **kwargs)
+            parts.append(cv.set_index(keys))
+        if not auto:
+            continue
         per_series = []
-        for uid, train in history(dataset).groupby("unique_id", sort=False):
+        first = history(dataset).merge(
+            full.drop(columns="y"), on=["unique_id", "ds"], how="left"
+        )
+        for uid, train in first.groupby("unique_id", sort=False):
             y = train["y"].to_numpy(dtype=float)
-            fixed = [m.fixed_specification(y, dataset.freq) for m in auto]
-            series = dataset.df[dataset.df["unique_id"] == uid]
+            X = train[exog_cols].to_numpy(dtype=float) if exog else None
+            fixed = [m.fixed_specification(y, dataset.freq, X) for m in auto]
             per_series.append(
                 TimeCopilotForecaster(models=fixed).cross_validation(
-                    df=series, **kwargs
+                    df=df[df["unique_id"] == uid], **kwargs
                 )
             )
         parts.append(pd.concat(per_series).set_index(keys))
@@ -175,11 +207,12 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
             else " The series is too short to keep a window after the choice: "
             "the score of the chosen model is optimistic."
         ),
+        exog_text(dataset, models),
         dm_summary(sel, eval_df, aliases, BASELINE, dataset.h, losses=losses),
         mcs_summary(sel, aliases, losses=losses),
         diagnostics(train, dataset.seasonality),
     ]
-    return eval_df, cv, "\n".join(note)
+    return eval_df, cv, "\n".join(filter(None, note))
 
 
 def after_choice(cv: pd.DataFrame | None, model: str) -> str:
@@ -198,11 +231,17 @@ def after_choice(cv: pd.DataFrame | None, model: str) -> str:
 
 
 def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
-    """Point forecast of one model. Returns fcst_df, no fits, no extra text."""
+    """Point forecast of one model, with the exogenous values over the
+    horizon when it takes them. Returns fcst_df, no fits, and the text on
+    the exogenous columns."""
+    exog = uses_exog(dataset, model)
     fcst_df = TimeCopilotForecaster(models=[model]).forecast(
-        df=dataset.df, h=dataset.h, freq=dataset.freq
+        df=with_exog(dataset) if exog else dataset.df,
+        h=dataset.h,
+        freq=dataset.freq,
+        X_df=dataset.X_df if exog else None,
     )
-    return fcst_df, None, ""
+    return fcst_df, None, exog_text(dataset, [model])
 
 
 def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:

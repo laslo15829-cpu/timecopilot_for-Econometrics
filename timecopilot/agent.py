@@ -1500,6 +1500,7 @@ class TimeCopilot:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and anomaly analysis.
 
@@ -1526,6 +1527,10 @@ class TimeCopilot:
                 series; `"variance"` forecasts the conditional variance of
                 returns (`y` must already hold returns). None (default): read
                 from the query, else `"mean"`.
+            X_df: Values of the exogenous columns of `df` (all columns other
+                than unique_id, ds and y) over the `h` forecast periods, when
+                they are known in advance. None (default): each exogenous
+                column is lagged by `h` periods instead.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1547,6 +1552,7 @@ class TimeCopilot:
             seasonality,
             query,
             target,
+            X_df,
         )
         query = self._prepare_prompt(query or "complete system prompt")
         result = self.forecasting_agent.run_sync(
@@ -1563,6 +1569,7 @@ class TimeCopilot:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and analysis.
 
@@ -1608,6 +1615,7 @@ class TimeCopilot:
             seasonality=seasonality,
             query=query,
             target=target,
+            X_df=X_df,
         )
 
     def _maybe_raise_if_not_queryable(self):
@@ -1660,7 +1668,12 @@ class TimeCopilot:
         self._maybe_raise_if_not_queryable()
 
         if self._maybe_rerun(query):
-            self.analyze(df=self.dataset.df, query=query, target=self.dataset.target)
+            self.analyze(
+                df=self.dataset.input_df,
+                query=query,
+                target=self.dataset.target,
+                X_df=self.dataset.raw_X_df,
+            )
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)
@@ -1725,6 +1738,7 @@ class AsyncTimeCopilot(TimeCopilot):
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
@@ -1787,6 +1801,7 @@ class AsyncTimeCopilot(TimeCopilot):
             seasonality,
             query,
             target,
+            X_df,
         )
         query = self._prepare_prompt(query)
         result = await self.forecasting_agent.run(
@@ -1803,6 +1818,7 @@ class AsyncTimeCopilot(TimeCopilot):
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously generate forecast and analysis for the provided
@@ -1854,6 +1870,7 @@ class AsyncTimeCopilot(TimeCopilot):
             seasonality=seasonality,
             query=query,
             target=target,
+            X_df=X_df,
         )
 
     @asynccontextmanager
@@ -1909,7 +1926,10 @@ class AsyncTimeCopilot(TimeCopilot):
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
             await self.analyze(
-                df=self.dataset.df, query=query, target=self.dataset.target
+                df=self.dataset.input_df,
+                query=query,
+                target=self.dataset.target,
+                X_df=self.dataset.raw_X_df,
             )
 
         # Build conversation context with history
@@ -1982,7 +2002,10 @@ class AsyncTimeCopilot(TimeCopilot):
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
             await self.analyze(
-                df=self.dataset.df, query=query, target=self.dataset.target
+                df=self.dataset.input_df,
+                query=query,
+                target=self.dataset.target,
+                X_df=self.dataset.raw_X_df,
             )
 
         # Build conversation context with history

@@ -68,7 +68,10 @@ def run_statsforecast_model(
     freq: str,
     level: list[int | float] | None,
     quantiles: list[float] | None,
+    X_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
+    """Forecast with one statsforecast model. With `X_df` (future values of
+    the exogenous columns of `df`), the model uses them as regressors."""
     # Use n_jobs=1 when running in a daemon process (e.g. Dask/Fugue worker)
     # to avoid "daemonic processes are not allowed to have children"
     n_jobs = 1 if current_process().daemon else -1
@@ -81,12 +84,26 @@ def run_statsforecast_model(
         ),
     )
     qc = QuantileConverter(level=level, quantiles=quantiles)
-    fcst_df = sf.forecast(df=df, h=h, level=qc.level)
+    fcst_df = sf.forecast(df=df, h=h, level=qc.level, X_df=X_df)
     fcst_df = qc.maybe_convert_level_to_quantiles(
         df=fcst_df,
         models=[model.alias],
     )
     return fcst_df
+
+
+def _with_exog(
+    df: pd.DataFrame, X_df: pd.DataFrame | None, futr_exog_list: list[str] | None
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """The history and future frames of a statsforecast model that takes
+    exogenous regressors: the series alone without `X_df`, else the series
+    and the exogenous columns named in `futr_exog_list` (default: all the
+    columns of `X_df`)."""
+    keys = ["unique_id", "ds"]
+    if X_df is None:
+        return df[[*keys, "y"]], None
+    cols = futr_exog_list or [c for c in X_df.columns if c not in keys]
+    return df[[*keys, "y", *cols]], X_df[keys + cols]
 
 
 class ADIDA(Forecaster):
@@ -300,10 +317,14 @@ class AutoARIMA(Forecaster):
 
     selects_specification = True
 
-    def fixed_specification(self, y: np.ndarray, freq: str) -> "FixedSpecification":
-        """The ARIMA order chosen by AutoARIMA on y, as a fixed-order ARIMA."""
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "FixedSpecification":
+        """The ARIMA order chosen by AutoARIMA on y, as a fixed-order ARIMA.
+        With X (exogenous regressors), the order is that of the regression
+        errors (regression with ARIMA errors)."""
         season_length = self._maybe_get_seasonality(freq)
-        fit = self.statsforecast_model(season_length).fit(np.asarray(y, float))
+        fit = self.statsforecast_model(season_length).fit(np.asarray(y, float), X)
         # statsforecast keeps the order as R's arima does: (p, q, P, Q, s, d, D)
         p, q, P, Q, s, d, D = fit.model_["arma"]
         coef = fit.model_["coef"]
@@ -317,6 +338,10 @@ class AutoARIMA(Forecaster):
             alias=self.alias,
         )
         return FixedSpecification(model, spec)
+
+    def supports_native_futr_exog(self) -> bool:
+        """statsforecast's ARIMA takes exogenous regressors (ARIMAX)."""
+        return True
 
     def statsforecast_model(self, season_length: int) -> _AutoARIMA:
         """The statsforecast AutoARIMA, with this wrapper's settings."""
@@ -362,6 +387,8 @@ class AutoARIMA(Forecaster):
         freq: str | None = None,
         level: list[int | float] | None = None,
         quantiles: list[float] | None = None,
+        X_df: pd.DataFrame | None = None,
+        futr_exog_list: list[str] | None = None,
     ) -> pd.DataFrame:
         """Generate forecasts for time series data using the model.
 
@@ -411,6 +438,7 @@ class AutoARIMA(Forecaster):
         """
         inferred_freq = self._maybe_infer_freq(df, freq)
         season_length = self._maybe_get_seasonality(inferred_freq)
+        df, X_df = _with_exog(df, X_df, futr_exog_list)
         fcst_df = run_statsforecast_model(
             model=self.statsforecast_model(season_length),
             df=df,
@@ -418,6 +446,7 @@ class AutoARIMA(Forecaster):
             freq=inferred_freq,
             level=level,
             quantiles=quantiles,
+            X_df=X_df,
         )
         return fcst_df
 
@@ -455,7 +484,9 @@ class AutoCES(Forecaster):
 
     selects_specification = True
 
-    def fixed_specification(self, y: np.ndarray, freq: str) -> "FixedSpecification":
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "FixedSpecification":
         """The CES type chosen on y (N, S, P or F), kept fixed."""
         season_length = self._maybe_get_seasonality(freq)
         fit = _AutoCES(season_length=season_length, model=self.model).fit(
@@ -574,7 +605,9 @@ class AutoETS(Forecaster):
 
     selects_specification = True
 
-    def fixed_specification(self, y: np.ndarray, freq: str) -> "FixedSpecification":
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "FixedSpecification":
         """The ETS components chosen on y (error, trend, season, damping),
         kept fixed: a fully specified model has nothing left to choose."""
         season_length = self._maybe_get_seasonality(freq)
@@ -1924,9 +1957,18 @@ class FixedSpecification(Forecaster):
         freq: str | None = None,
         level: list[int | float] | None = None,
         quantiles: list[float] | None = None,
+        X_df: pd.DataFrame | None = None,
+        futr_exog_list: list[str] | None = None,
     ) -> pd.DataFrame:
         freq = self._maybe_infer_freq(df, freq)
-        return run_statsforecast_model(self.model, df, h, freq, level, quantiles)
+        df, X_df = _with_exog(df, X_df, futr_exog_list)
+        return run_statsforecast_model(
+            self.model, df, h, freq, level, quantiles, X_df=X_df
+        )
+
+    def supports_native_futr_exog(self) -> bool:
+        """True for the models of statsforecast that take regressors (ARIMA)."""
+        return isinstance(self.model, _ARIMA)
 
 
 class AutoARIMAVol(LogVarianceForecaster):

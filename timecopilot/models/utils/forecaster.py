@@ -38,11 +38,14 @@ class Forecaster(_Forecaster):
     """True for the Auto models, which choose a specification (ARIMA order,
     ETS components...) before estimating it: see `fixed_specification`."""
 
-    def fixed_specification(self, y: np.ndarray, freq: str) -> "Forecaster":
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "Forecaster":
         """This model with the specification it chooses on `y`, kept fixed:
         afterwards only the coefficients are re-estimated (Box-Jenkins
-        identification once, then estimation). Overridden by the Auto models;
-        the others have nothing to choose and return themselves."""
+        identification once, then estimation). `X`: exogenous regressors
+        aligned with `y`, for the models that take them. Overridden by the
+        Auto models; the others have nothing to choose and return themselves."""
         return self
 
     def _ensure_forecaster_state(self) -> None:

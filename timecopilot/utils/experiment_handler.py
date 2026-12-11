@@ -211,6 +211,12 @@ class ExperimentDataset:
     h: int
     seasonality: int
     target: str = "mean"
+    time_budget: float | None = None
+    """Seconds allowed on top of the models always compared (None: no limit).
+    Set by the agent."""
+    deadline: float | None = None
+    """time.perf_counter() value at the end of that budget, set by the
+    comparison; the VaR backtest of an optional model stops there."""
 
     def evaluate_forecast_df(
         self,

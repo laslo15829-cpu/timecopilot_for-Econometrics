@@ -8,9 +8,15 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
 from timecopilot.agent import DEFAULT_VARIANCE_MODELS, TimeCopilot
+from timecopilot.models.stats import EWMA, GARCH, ThetaVol
 
 sys.path.insert(0, str(Path(__file__).parent / "models"))
 from test_garch import _returns  # noqa: E402
+
+
+def _small_zoo():
+    return [GARCH(), EWMA(), ThetaVol()]
+
 
 SCRIPT = [
     ("variance_diagnostics_tool", {}),
@@ -64,7 +70,12 @@ def test_analyze_with_variance_target():
         tc.models_by_target["variance"]
     )
     assert "GARCH" not in tc.forecasters
+    # a small zoo keeps the test fast: the comparison of the 18 models that are
+    # always compared takes minutes
+    tc = TimeCopilot(llm=FunctionModel(llm), forecasters=_small_zoo())
     result = tc.analyze(df=_returns(), h=5, freq="D", target="variance")
+    # ThetaVol is not optional: compared although the LLM named only GARCH
+    assert "ThetaVol" in result.eval_df.columns
     assert tc.dataset.target == "variance"
     assert result.eval_df["metric"].tolist() == ["qlike"]
     assert list(result.fcst_df.columns) == [
@@ -99,7 +110,7 @@ def test_async_analyze_and_forecast_with_variance_target():
     from timecopilot.agent import AsyncTimeCopilot
 
     llm, calls = _scripted_llm()
-    tc = AsyncTimeCopilot(llm=FunctionModel(llm))
+    tc = AsyncTimeCopilot(llm=FunctionModel(llm), forecasters=_small_zoo())
     result = asyncio.run(tc.forecast(df=_returns(), h=5, freq="D", target="variance"))
     assert tc.dataset.target == "variance"
     assert result.eval_df["metric"].tolist() == ["qlike"]

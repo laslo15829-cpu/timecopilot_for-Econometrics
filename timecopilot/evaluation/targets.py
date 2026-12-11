@@ -43,6 +43,12 @@ class TargetSpec:
     """Added to the tables given to the question agent ("" for none)."""
     plot: Callable
     """plot(df, fcst_df, models, anomalies_df) -> matplotlib figure."""
+    compare_required: bool
+    """True: the comparison always takes every model of the target that is
+    not `optional`, whatever the LLM names; the LLM only adds optional ones."""
+    time_budget: float | None
+    """Default seconds on top of the models always compared (None: no
+    limit)."""
 
 
 TARGETS: dict[str, TargetSpec] = {
@@ -64,6 +70,8 @@ TARGETS: dict[str, TargetSpec] = {
         instructions=mean.INSTRUCTIONS,
         query_note=mean.QUERY_NOTE,
         plot=mean.plot,
+        compare_required=False,
+        time_budget=None,
     ),
     "variance": TargetSpec(
         name="variance",
@@ -83,6 +91,8 @@ TARGETS: dict[str, TargetSpec] = {
         instructions=variance.INSTRUCTIONS,
         query_note=variance.QUERY_NOTE,
         plot=variance.plot_models,
+        compare_required=True,
+        time_budget=variance.TIME_BUDGET,
     ),
 }
 

@@ -170,8 +170,10 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
         if hasattr(foundation, name)
     ),
 ]
-"""Every variance model of the zoo that runs on this Python version: the
-comparison chooses among them."""
+"""Every variance model of the zoo that runs on this Python version. The
+comparison always takes those that are not `optional` (arch, statsmodels,
+statistical models); the LLM adds optional ones (ML, neural, foundation)
+within the agent's time budget."""
 
 TSFEATURES: dict[str, Callable] = {
     "acf_features": acf_features,
@@ -593,6 +595,7 @@ class TimeCopilot:
         self,
         llm: str | Model,
         forecasters: list[Forecaster] | None = None,
+        time_budget: float | None = None,
         **kwargs: Any,
     ):
         """
@@ -600,8 +603,14 @@ class TimeCopilot:
             llm: The LLM to use.
             forecasters: A list of forecasters to use. If not provided,
                 TimeCopilot will use the default forecasters.
+            time_budget: Seconds allowed on top of the models that are not
+                optional, which always run in full: the optional ones (ML,
+                neural, foundation) and the VaR backtest stop in time, and the
+                models skipped are named in the result. None: the target's
+                default (7 minutes for the variance); float("inf"): no limit.
             **kwargs: Additional keyword arguments to pass to the agent.
         """
+        self.time_budget = time_budget
 
         if forecasters is None:
             forecasters = DEFAULT_MODELS + DEFAULT_VARIANCE_MODELS
@@ -1193,10 +1202,21 @@ class TimeCopilot:
                 Text representation of evaluation metrics for the models.
             """
             spec = get_target(ctx.deps.target)
+            if spec.compare_required:
+                # the models that are not optional are always compared; the
+                # LLM only adds optional ones
+                required = [
+                    alias
+                    for alias, m in self.models_by_target[spec.name].items()
+                    if not getattr(m, "optional", False)
+                ]
+                models = [*required, *(m for m in models if m not in required)]
             if spec.baseline not in models:
                 models = [*models, spec.baseline]  # the baseline is always measured
             callable_models = self._pick_models(ctx.deps.target, models)
             self.eval_df, self.cv_df, note = spec.compare(ctx.deps, callable_models)
+            # models skipped by the time budget have no column
+            models = [m for m in models if m in self.eval_df.columns]
             self.eval_forecasters = models
             text = _transform_eval_to_text(self.eval_df, models)
             return f"{text}\n{note}" if note else text
@@ -1319,8 +1339,15 @@ class TimeCopilot:
     def _prepare_prompt(self, query: str | None) -> str | None:
         """Add the target's instructions and input warning to the user prompt."""
         spec = get_target(self.dataset.target)
+        budget = spec.time_budget if self.time_budget is None else self.time_budget
+        self.dataset.time_budget = budget
+        models = self.models_by_target[spec.name]
         extra = spec.instructions.format(
-            models=", ".join(self.models_by_target[spec.name])
+            models=", ".join(models),
+            optional=", ".join(
+                a for a, m in models.items() if getattr(m, "optional", False)
+            )
+            or "none",
         )
         warning = spec.check_input(self.dataset.df)
         if warning:

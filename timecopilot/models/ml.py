@@ -1,5 +1,7 @@
 import os
+from typing import ClassVar
 
+import numpy as np
 import pandas as pd
 from mlforecast.auto import (
     AutoCatboost as _AutoCatboost,
@@ -773,15 +775,52 @@ class AutoCatboost(Forecaster):
         )
 
 
-class AutoLinearRegressionVol(LogVarianceForecaster):
-    """AutoLinearRegression on log(r**2), for the variance target.
+class AutoMLVol(LogVarianceForecaster):
+    """Shared part of the mlforecast Auto models on log(r**2).
 
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
+    Global models: in the one-day-ahead comparison, the features and
+    hyperparameters are searched once by AutoMLForecast on the days before
+    the first forecast, then MLForecast.cross_validation re-estimates the
+    best model every `refit_every` days on a rolling window of fixed length.
     """
 
     supported_targets = frozenset({"variance"})
     batch_one_step = False
+    auto_model: ClassVar[type]
+    """The mlforecast.auto model searched (e.g. AutoLightGBM)."""
+
+    def _refit_forecasts(
+        self, df: pd.DataFrame, n_windows: int, input_size: int
+    ) -> np.ndarray:
+        name = self.auto_model.__name__
+        search = AutoMLForecast(
+            models={name: self.auto_model()},
+            freq="D",
+            season_length=get_seasonality("D"),
+            num_threads=-1,
+        )
+        search.fit(
+            df=df.iloc[:-n_windows],
+            n_windows=self.base.cv_n_windows,
+            h=1,
+            num_samples=self.base.num_samples,
+        )
+        cv = search.models_[name].cross_validation(
+            df=df,
+            n_windows=n_windows,
+            h=1,
+            step_size=1,
+            refit=self.refit_every,
+            input_size=input_size,
+        )
+        return cv.sort_values("ds")[name].to_numpy()
+
+
+class AutoLinearRegressionVol(AutoMLVol):
+    """AutoLinearRegression on log(r**2), for the variance target (see AutoMLVol)."""
+
+    supported_targets = frozenset({"variance"})
+    auto_model = _AutoLinearRegression
 
     def __init__(
         self, alias: str = "AutoLinearRegressionVol", context: int = 1024, **kwargs
@@ -789,85 +828,61 @@ class AutoLinearRegressionVol(LogVarianceForecaster):
         super().__init__(AutoLinearRegression(**kwargs), alias, context)
 
 
-class AutoRidgeVol(LogVarianceForecaster):
-    """AutoRidge on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoRidgeVol(AutoMLVol):
+    """AutoRidge on log(r**2), for the variance target (see AutoMLVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
+    auto_model = _AutoRidge
 
     def __init__(self, alias: str = "AutoRidgeVol", context: int = 1024, **kwargs):
         super().__init__(AutoRidge(**kwargs), alias, context)
 
 
-class AutoLassoVol(LogVarianceForecaster):
-    """AutoLasso on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoLassoVol(AutoMLVol):
+    """AutoLasso on log(r**2), for the variance target (see AutoMLVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
+    auto_model = _AutoLasso
 
     def __init__(self, alias: str = "AutoLassoVol", context: int = 1024, **kwargs):
         super().__init__(AutoLasso(**kwargs), alias, context)
 
 
-class AutoElasticNetVol(LogVarianceForecaster):
-    """AutoElasticNet on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoElasticNetVol(AutoMLVol):
+    """AutoElasticNet on log(r**2), for the variance target (see AutoMLVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
+    auto_model = _AutoElasticNet
 
     def __init__(self, alias: str = "AutoElasticNetVol", context: int = 1024, **kwargs):
         super().__init__(AutoElasticNet(**kwargs), alias, context)
 
 
-class AutoLGBMVol(LogVarianceForecaster):
-    """AutoLGBM on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoLGBMVol(AutoMLVol):
+    """AutoLGBM on log(r**2), for the variance target (see AutoMLVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
+    auto_model = _AutoLightGBM
 
     def __init__(self, alias: str = "AutoLGBMVol", context: int = 1024, **kwargs):
         super().__init__(AutoLGBM(**kwargs), alias, context)
 
 
-class AutoXGBoostVol(LogVarianceForecaster):
-    """AutoXGBoost on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoXGBoostVol(AutoMLVol):
+    """AutoXGBoost on log(r**2), for the variance target (see AutoMLVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
+    auto_model = _AutoXGBoost
 
     def __init__(self, alias: str = "AutoXGBoostVol", context: int = 1024, **kwargs):
         super().__init__(AutoXGBoost(**kwargs), alias, context)
 
 
-class AutoRandomForestVol(LogVarianceForecaster):
-    """AutoRandomForest on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoRandomForestVol(AutoMLVol):
+    """AutoRandomForest on log(r**2), for the variance target (see AutoMLVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
+    auto_model = _AutoRandomForest
 
     def __init__(
         self, alias: str = "AutoRandomForestVol", context: int = 1024, **kwargs
@@ -875,15 +890,11 @@ class AutoRandomForestVol(LogVarianceForecaster):
         super().__init__(AutoRandomForest(**kwargs), alias, context)
 
 
-class AutoCatboostVol(LogVarianceForecaster):
-    """AutoCatboost on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoCatboostVol(AutoMLVol):
+    """AutoCatboost on log(r**2), for the variance target (see AutoMLVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
+    auto_model = _AutoCatboost
 
     def __init__(self, alias: str = "AutoCatboostVol", context: int = 1024, **kwargs):
         super().__init__(AutoCatboost(**kwargs), alias, context)

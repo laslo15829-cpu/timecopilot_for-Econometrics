@@ -29,6 +29,76 @@ def warn_user(message: str, stacklevel: int = 2) -> None:
     _warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
 
 
+def split_exog(
+    df: pd.DataFrame, h: int, freq: str, X_df: pd.DataFrame | None
+) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None, str]:
+    """Split the columns of `df` other than unique_id, ds and y (exogenous
+    variables) from the series.
+
+    With `X_df` (their values over the h forecast periods, known in advance:
+    calendar, announced rates...), they are used as given. Without it, each
+    column is lagged by h periods, so that a forecast at any horizon up to h
+    only uses values observed before it; the first h periods of each series,
+    which have no lagged value, are dropped. No future value is ever
+    extrapolated.
+
+    Returns:
+        the series (unique_id, ds, y), the exogenous columns aligned with it
+        (None without any), their values over the h forecast periods, and a
+        note on how they are used.
+    """
+    cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
+    if not cols:
+        if X_df is not None:
+            raise ValueError("X_df was given, but df has no exogenous column.")
+        return df, None, None, ""
+    text = [c for c in cols if not pd.api.types.is_numeric_dtype(df[c])]
+    if text:
+        raise ValueError(
+            f"Exogenous columns must be numeric; {text} are not. Remove or encode "
+            "them before the analysis."
+        )
+    keys = ["unique_id", "ds"]
+    if X_df is not None:
+        X_df = maybe_convert_col_to_datetime(X_df.copy(), "ds")
+        missing = [c for c in cols if c not in X_df.columns]
+        if missing:
+            raise ValueError(f"X_df lacks the exogenous columns {missing}.")
+        counts = X_df.groupby("unique_id").size()
+        last = df.groupby("unique_id")["ds"].max()
+        first = X_df.groupby("unique_id")["ds"].min()
+        if (
+            set(counts.index) != set(last.index)
+            or (counts != h).any()
+            or (first.reindex(last.index) <= last).any()
+        ):
+            raise ValueError(
+                f"X_df must hold, for every series, the {h} periods after its "
+                "last date."
+            )
+        future = X_df[keys + cols].sort_values(keys).reset_index(drop=True)
+        note = f"Exogenous columns {cols}: future values given by the user (X_df)."
+        return df[[*keys, "y"]], df[keys + cols], future, note
+    offset = pd.tseries.frequencies.to_offset(freq)
+    lagged = df.copy()
+    lagged[cols] = df.groupby("unique_id")[cols].shift(h)
+    lagged = lagged[df.groupby("unique_id").cumcount() >= h].reset_index(drop=True)
+    tail = df.groupby("unique_id", sort=False).tail(h)
+    future = tail[keys + cols].copy()
+    future["ds"] = tail["ds"] + h * offset
+    note = (
+        f"Exogenous columns {cols}: no future values given (X_df), so each is "
+        f"lagged by h={h} periods; the first {h} periods are dropped."
+    )
+    warn_user(note, stacklevel=4)
+    return (
+        lagged[[*keys, "y"]],
+        lagged[keys + cols],
+        future.reset_index(drop=True),
+        note,
+    )
+
+
 class DatasetParams(BaseModel):
     # TODO: make these required
     freq: str | None = Field(description="The frequency of the data", default=None)

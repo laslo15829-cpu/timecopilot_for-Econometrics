@@ -34,7 +34,8 @@ from tsfeatures import (
 )
 from tsfeatures.tsfeatures import _get_feats
 
-from .evaluation import TARGETS, get_target
+from .evaluation import TARGETS, EstimationResult, get_target
+from .evaluation import estimation as _estimation
 from .forecaster import Forecaster
 from .models import foundation
 from .models.adapters.sktime import SKTimeAdapter
@@ -98,6 +99,7 @@ from .models.stats import (
     ThetaVol,
     ZeroModel,
 )
+from .models.utils.forecaster import maybe_infer_freq
 from .utils.experiment_handler import (
     ExperimentDataset,
     ExperimentDatasetParser,
@@ -1517,6 +1519,53 @@ class TimeCopilot:
                 "anomalies_df",
                 "eval_forecasters",
             ]
+        )
+
+    def estimate(
+        self,
+        df: pd.DataFrame | str | Path,
+        target: str | None = None,
+        freq: str | None = None,
+        h: int | None = None,
+        models: list[str] | None = None,
+    ) -> EstimationResult:
+        """Estimate the models on all the data, without forecasting: the
+        econometric reading of the target (coefficients with standard errors,
+        p-values and intervals, fit statistics, residual tests; permutation
+        importances for the machine learning models). No LLM is called: every
+        number comes from the models.
+
+        Args:
+            df: The data, as for `analyze`. Columns other than unique_id, ds
+                and y are exogenous regressors, used as they are (not lagged)
+                by the models tagged `exogenous`.
+            target: `"mean"` (default) or `"variance"` (`y` holds returns).
+            freq: Pandas frequency string; inferred from the data if None.
+            h: Horizon the Auto machine learning models tune themselves on
+                (default: 1, the one-step fit); nothing is forecast.
+            models: Aliases of the models to estimate (default: all the
+                models of the target). Models without inference are named in
+                the notes.
+
+        Returns:
+            EstimationResult: `table`, `text`, `notes` and `plot()`.
+        """
+        df = ExperimentDatasetParser._validate_df(df)
+        name, _ = ExperimentDatasetParser._resolve_target(target, None, None)
+        spec = get_target(name)
+        freq = freq or maybe_infer_freq(df, freq=None)
+        h = h or 1
+        available = self.models_by_target[name]
+        unknown = sorted(set(models or []) - set(available))
+        if unknown:
+            raise ValueError(f"Unknown models for target {name!r}: {unknown}")
+        chosen = [available[a] for a in models] if models else list(available.values())
+        table, notes = spec.estimate(df, h, freq, chosen)
+        return EstimationResult(
+            target=name,
+            table=table,
+            text=_estimation.text(table, notes),
+            notes=notes,
         )
 
     def analyze(

@@ -1,4 +1,5 @@
 import re
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -603,11 +604,11 @@ class TimeCopilot:
             llm: The LLM to use.
             forecasters: A list of forecasters to use. If not provided,
                 TimeCopilot will use the default forecasters.
-            time_budget: Seconds allowed for a comparison. The models that
-                are not optional always run; once the time is spent, the
-                optional ones left (ML, neural, foundation) are skipped and
-                named in the result. None: the target's default (7 minutes
-                for the variance); float("inf"): no limit.
+            time_budget: Seconds allowed for a whole analysis, counted once
+                the dataset is parsed. The models that are not optional always
+                run; the optional ones (ML, neural, foundation) stop in time
+                and are named in the result when skipped. None: the target's
+                default (7 minutes for the variance); float("inf"): no limit.
             **kwargs: Additional keyword arguments to pass to the agent.
         """
         self.time_budget = time_budget
@@ -1214,9 +1215,7 @@ class TimeCopilot:
             if spec.baseline not in models:
                 models = [*models, spec.baseline]  # the baseline is always measured
             callable_models = self._pick_models(ctx.deps.target, models)
-            self.eval_df, self.cv_df, note = spec.compare(
-                ctx.deps, callable_models, self.time_budget
-            )
+            self.eval_df, self.cv_df, note = spec.compare(ctx.deps, callable_models)
             # models skipped by the time budget have no column
             models = [m for m in models if m in self.eval_df.columns]
             self.eval_forecasters = models
@@ -1341,6 +1340,8 @@ class TimeCopilot:
     def _prepare_prompt(self, query: str | None) -> str | None:
         """Add the target's instructions and input warning to the user prompt."""
         spec = get_target(self.dataset.target)
+        budget = spec.time_budget if self.time_budget is None else self.time_budget
+        self.dataset.deadline = None if budget is None else time.perf_counter() + budget
         models = self.models_by_target[spec.name]
         extra = spec.instructions.format(
             models=", ".join(models),

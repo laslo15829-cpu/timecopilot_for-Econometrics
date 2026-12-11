@@ -211,6 +211,9 @@ class ExperimentDataset:
     h: int
     seasonality: int
     target: str = "mean"
+    deadline: float | None = None
+    """time.perf_counter() value by which the analysis must end (None: no
+    limit). Set by the agent from its time budget."""
 
     def evaluate_forecast_df(
         self,

@@ -73,8 +73,10 @@ QUERY_NOTE = (
 TEST_DAYS = 250
 """One-day-ahead forecasts used to compare and backtest the models."""
 TIME_BUDGET = 7 * 60
-"""Default seconds for a comparison. The models that are not optional always
-run; an optional model starts only while the comparison has spent less."""
+"""Default seconds for a whole variance analysis. The models that are not
+optional always run. The optional ones get half of the time left when the
+comparison starts: the VaR backtest of the model selected repeats the same
+number of one-day-ahead forecasts, so it fits in the other half."""
 
 
 def _periods(df: pd.DataFrame) -> tuple[int, int]:
@@ -142,19 +144,27 @@ def score(forecast_df, train_df, models, seasonality=None) -> pd.DataFrame:
     return evaluate(df=forecast_df, train_df=train_df, metrics=[qlike], models=models)
 
 
-def _one_step_all(model, ys: list[np.ndarray], n_test: int) -> list[np.ndarray]:
-    """One-day-ahead forecasts of one model for each series (run in a child
-    process for the optional models, see one_step_cv)."""
-    return [model.one_step_variance(y, n_test)[0] for y in ys]
+def _one_step_all(model, ys: list[np.ndarray], n_test: int) -> list:
+    """`one_step_variance` of one model for each series."""
+    return [model.one_step_variance(y, n_test) for y in ys]
 
 
-def _within(model, ys: list[np.ndarray], n_test: int, seconds: float):
-    """_one_step_all in a separate process, stopped after `seconds`: the
-    forecasts, or None if the time ran out. A spawned process, so that a GPU
-    already used by the parent works in the child."""
+def _one_step_until(model, ys: list[np.ndarray], n_test: int, deadline):
+    """_one_step_all, or None if it cannot end by `deadline` (a
+    time.perf_counter() value; None: no limit).
+
+    The models that are not `optional` run in this process, with no limit.
+    An optional model runs in a spawned process (so that a GPU already used
+    here works there too), stopped at the deadline.
+    """
+    if not getattr(model, "optional", False) or deadline is None:
+        return _one_step_all(model, ys, n_test)
+    left = deadline - time.perf_counter()
+    if left <= 0:
+        return None
     pool = multiprocessing.get_context("spawn").Pool(1)
     try:
-        return pool.apply_async(_one_step_all, (model, ys, n_test)).get(seconds)
+        return pool.apply_async(_one_step_all, (model, ys, n_test)).get(left)
     except multiprocessing.TimeoutError:
         return None
     finally:
@@ -162,14 +172,13 @@ def _within(model, ys: list[np.ndarray], n_test: int, seconds: float):
 
 
 def one_step_cv(
-    df, models, n_test: int, time_budget: float = float("inf")
+    df, models, n_test: int, deadline: float | None = None
 ) -> tuple[pd.DataFrame, list[str]]:
     """unique_id, ds, cutoff, y and one column per model, for the last n_test days.
 
     The models that are not `optional` run first, all of them. The optional
-    ones run next, in the order given, each in a separate process stopped
-    when the whole comparison reaches `time_budget` seconds; those stopped
-    or not started are skipped. With no limit, they run in this process.
+    ones run next, in the order given, until `deadline` (see
+    _one_step_until); those stopped or not started are skipped.
 
     Returns:
         The forecasts, and the aliases of the skipped models.
@@ -183,44 +192,39 @@ def one_step_cv(
         frames.append(out)
     ordered = sorted(models, key=lambda m: getattr(m, "optional", False))
     ys = [s["y"].to_numpy(dtype=float) for s in series]
-    skipped, start = [], time.perf_counter()
+    skipped = []
     for model in ordered:
-        left = time_budget - (time.perf_counter() - start)
-        if not getattr(model, "optional", False) or left == float("inf"):
-            preds = _one_step_all(model, ys, n_test)
-        else:
-            preds = _within(model, ys, n_test, left) if left > 0 else None
-        if preds is None:
+        results = _one_step_until(model, ys, n_test, deadline)
+        if results is None:
             skipped.append(model.alias)
             continue
-        for out, pred in zip(frames, preds, strict=True):
-            out[model.alias] = pred
+        for out, (variance, _) in zip(frames, results, strict=True):
+            out[model.alias] = variance
     return pd.concat(frames, ignore_index=True), skipped
 
 
-def compare(
-    dataset, models, time_budget: float | None = None
-) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
+def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
     """QLIKE of one-day-ahead forecasts over the backtest period, with
     Diebold-Mariano and MCS. Short series (< 300 days): cross-validation.
-    `time_budget`: seconds for the comparison (see one_step_cv); None:
-    TIME_BUDGET.
+    The optional models stop halfway to `dataset.deadline` (see TIME_BUDGET).
 
     Returns:
         eval_df, the one-day-ahead forecasts (None for the fallback) and the
         text of the tests.
     """
     n_sel, n_bt = _periods(dataset.df)
-    budget = TIME_BUDGET if time_budget is None else time_budget
+    now = time.perf_counter()
+    deadline = getattr(dataset, "deadline", None)
+    half = None if deadline is None else now + (deadline - now) / 2
     skipped: list[str] = []
     if n_bt < 50:
         cv = TimeCopilotForecaster(models=models).cross_validation(
             df=dataset.df, h=dataset.h, freq=dataset.freq
         )
     elif n_sel:
-        cv, skipped = one_step_cv(_drop_last(dataset.df, n_bt), models, n_sel, budget)
+        cv, skipped = one_step_cv(_drop_last(dataset.df, n_bt), models, n_sel, half)
     else:
-        cv, skipped = one_step_cv(dataset.df, models, n_bt, budget)
+        cv, skipped = one_step_cv(dataset.df, models, n_bt, half)
     aliases = [m.alias for m in models if m.alias not in skipped]
     eval_df = score(cv, dataset.df, aliases)
     eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
@@ -236,7 +240,8 @@ def compare(
     )
     if skipped:
         note += (
-            f"\nNot compared (time budget of {budget:g} s spent): {', '.join(skipped)}."
+            "\nNot compared (time budget of the analysis reached): "
+            f"{', '.join(skipped)}."
         )
     return eval_df, cv, note
 
@@ -286,18 +291,24 @@ def forecast(dataset, model) -> tuple[pd.DataFrame, dict, str]:
     return fcst_df, fits, describe_fits(fits)
 
 
-def var_backtest(df, model, n_test: int = TEST_DAYS, alpha: float = ALPHA):
-    """One-day-ahead VaR over the last n_test days, and the exceedances.
+def var_backtest(
+    df, model, n_test: int = TEST_DAYS, alpha: float = ALPHA, deadline=None
+):
+    """One-day-ahead VaR over the last n_test days, and the exceedances; None
+    if the model cannot end by `deadline` (see _one_step_until).
 
     Same forecasts as the model comparison (rolling re-estimation); each day's
     VaR and ES use the innovation law estimated for that day.
     """
     alias, pct = model.alias, round(100 * (1 - alpha))
+    series = [s for _, s in df.groupby("unique_id", sort=False)]
+    ys = [s["y"].to_numpy(dtype=float) for s in series]
+    results = _one_step_until(model, ys, n_test, deadline)
+    if results is None:
+        return None
     frames = []
-    for _, series in df.groupby("unique_id", sort=False):
-        y = series["y"].to_numpy(dtype=float)
-        out = series.iloc[-n_test:][["unique_id", "ds", "y"]].copy()
-        variance, fits = model.one_step_variance(y, n_test)
+    for s, (variance, fits) in zip(series, results, strict=True):
+        out = s.iloc[-n_test:][["unique_id", "ds", "y"]].copy()
         q, es = np.array([tail_factors(fit, alpha) for fit in fits]).T
         sigma = np.sqrt(variance)
         out[alias] = variance
@@ -316,7 +327,14 @@ def detect(dataset, model, level: int) -> tuple[pd.DataFrame | None, str]:
     if n_bt < 50:
         return None, "Series too short for a VaR backtest (need 300 days)."
     alpha = 1 - level / 100
-    bt = var_backtest(dataset.df, model, n_bt, alpha)
+    bt = var_backtest(
+        dataset.df, model, n_bt, alpha, getattr(dataset, "deadline", None)
+    )
+    if bt is None:
+        return None, (
+            f"VaR backtest of {model.alias} not run: time budget of the "
+            "analysis reached."
+        )
     text = backtest_summary(bt, model.alias, alpha)
     return bt, text + "\n" + _period_text(n_sel, n_bt)
 

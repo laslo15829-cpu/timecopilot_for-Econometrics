@@ -37,11 +37,8 @@ def score(forecast_df, train_df, models, seasonality) -> pd.DataFrame:
     return evaluate(df=forecast_df, train_df=train_df, metrics=[metric], models=models)
 
 
-def compare(
-    dataset, models, time_budget: float | None = None
-) -> tuple[pd.DataFrame, None, str]:
+def compare(dataset, models) -> tuple[pd.DataFrame, None, str]:
     """Cross-validation of the models: MASE averaged over the series.
-    `time_budget` is not used: the mean target has no optional models.
 
     Returns:
         eval_df, no one-step forecasts (None), and no extra text ("").

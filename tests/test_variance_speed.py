@@ -49,7 +49,9 @@ def test_time_budget_skips_only_optional_models():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     # the optional model is listed first: the required ones still run first
-    cv, skipped = one_step_cv(df, [AutoRidgeVol(), GARCH(), EWMA()], 20, 0.0)
+    cv, skipped = one_step_cv(
+        df, [AutoRidgeVol(), GARCH(), EWMA()], 20, time.perf_counter()
+    )
     assert skipped == ["AutoRidgeVol"]
     assert {"GARCH", "EWMA"} <= set(cv.columns)
     assert "AutoRidgeVol" not in cv.columns
@@ -62,10 +64,28 @@ def test_refit_every_can_be_set_per_instance():
     assert AutoRidgeVol().refit_every == AutoRidgeVol.refit_every
 
 
-def test_default_time_budget_is_seven_minutes():
+def test_default_time_budget_is_seven_minutes_for_the_whole_analysis():
     from timecopilot.evaluation.variance import TIME_BUDGET
 
     assert TIME_BUDGET == 7 * 60
+    assert TARGETS["variance"].time_budget == TIME_BUDGET
+    assert TARGETS["mean"].time_budget is None
+
+
+def test_var_backtest_of_an_optional_model_stops_at_the_deadline():
+    from timecopilot.evaluation.variance import detect
+    from timecopilot.utils.experiment_handler import ExperimentDataset
+
+    y = _returns(400)
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
+    )
+    dataset = ExperimentDataset(df=df, freq="B", h=1, seasonality=5, target="variance")
+    dataset.deadline = time.perf_counter()  # no time left
+    bt, text = detect(dataset, AutoRidgeVol(), 99)
+    assert bt is None and "time budget" in text
+    bt, _ = detect(dataset, GARCH(), 99)  # required models always run
+    assert bt is not None
 
 
 def test_optional_model_in_a_child_process_gives_the_same_forecasts():
@@ -75,7 +95,9 @@ def test_optional_model_in_a_child_process_gives_the_same_forecasts():
     )
     model = AutoRidgeVol(num_samples=2)
     inside, _ = one_step_cv(df, [model], 20)  # no limit: this process
-    child, skipped = one_step_cv(df, [model], 20, 600.0)  # spawned process
+    child, skipped = one_step_cv(
+        df, [model], 20, time.perf_counter() + 600
+    )  # spawned process
     assert skipped == []
     np.testing.assert_allclose(child["AutoRidgeVol"], inside["AutoRidgeVol"])
 
@@ -96,6 +118,8 @@ def test_optional_model_is_stopped_at_the_time_budget():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     start = time.perf_counter()
-    cv, skipped = one_step_cv(df, [GARCH(), AutoRidgeVol()], 20, 1.0)
+    cv, skipped = one_step_cv(
+        df, [GARCH(), AutoRidgeVol()], 20, time.perf_counter() + 1
+    )
     assert skipped == ["AutoRidgeVol"] and "GARCH" in cv.columns
     assert time.perf_counter() - start < 30

@@ -1,10 +1,12 @@
 """Search settings of the variance models: an ARIMA order chosen once, HAR
-features and squared-error loss for the ML models."""
+features and squared-error loss for the ML models, daily look-backs for the
+neural models."""
 
 import numpy as np
 import optuna
 import pytest
 from mlforecast.lag_transforms import RollingMean
+from neuralforecast.losses.pytorch import MSE
 
 from timecopilot.models.ml import (
     AutoLGBMVol,
@@ -13,6 +15,7 @@ from timecopilot.models.ml import (
     AutoRidgeVol,
     AutoXGBoostVol,
 )
+from timecopilot.models.neural import AutoNeuralVol, AutoNHITS
 from timecopilot.models.stats import AutoARIMAVol
 
 
@@ -91,3 +94,21 @@ def test_ml_space_kept_without_loss_choice(cls):
 def test_ml_refit_runs():
     out, _ = AutoRidgeVol(num_samples=2).one_step_variance(_returns(), 30)
     assert np.isfinite(out).all() and (out > 0).all()
+
+
+def test_neural_search_is_daily():
+    auto = AutoNHITS(backend="ray").auto_model(
+        h=1, loss=MSE(), overrides=AutoNeuralVol.vol_search()
+    )
+    assert auto.config["input_size"].categories == [22, 44, 66]
+    assert auto.config["learning_rate"].upper == pytest.approx(1e-2)
+    assert auto.config["early_stop_patience_steps"] == 5
+
+
+def test_neural_user_config_wins():
+    config = {"input_size": 7, "max_steps": 10}
+    auto = AutoNHITS(backend="ray", config=config).auto_model(
+        h=1, loss=MSE(), overrides=AutoNeuralVol.vol_search()
+    )
+    assert auto.config["input_size"] == 7
+    assert "early_stop_patience_steps" not in auto.config

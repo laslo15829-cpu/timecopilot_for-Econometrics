@@ -1,4 +1,5 @@
 import os
+from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -19,7 +20,7 @@ from neuralforecast.auto import (
     AutoTFT as _AutoTFT,
 )
 from neuralforecast.common._base_model import BaseModel as NeuralForecastModel
-from neuralforecast.losses.pytorch import MAE, MQLoss
+from neuralforecast.losses.pytorch import MAE, MSE, MQLoss
 from ray import tune
 
 from .utils.forecaster import Forecaster, LogVarianceForecaster, QuantileConverter
@@ -70,11 +71,19 @@ class AutoNHITS(Forecaster):
         self.backend = backend
         self.config = config
 
-    def auto_model(self, h: int, loss) -> _AutoNHITS:
-        """The neuralforecast AutoNHITS, with this wrapper's search settings."""
+    def auto_model(self, h: int, loss, overrides: dict | None = None) -> _AutoNHITS:
+        """The neuralforecast AutoNHITS, with this wrapper's search settings.
+
+        Args:
+            h (int): Forecast horizon.
+            loss: neuralforecast loss used to train.
+            overrides (dict, optional): Ray Tune entries that replace those of
+                the default search space (ignored when `config` is given).
+        """
         if self.config is None:
             config = _AutoNHITS.get_default_config(h=h, backend="ray")
             config["scaler_type"] = tune.choice(["robust"])
+            config.update(overrides or {})
         else:
             config = self.config
 
@@ -186,11 +195,19 @@ class AutoTFT(Forecaster):
         self.backend = backend
         self.config = config
 
-    def auto_model(self, h: int, loss) -> _AutoTFT:
-        """The neuralforecast AutoTFT, with this wrapper's search settings."""
+    def auto_model(self, h: int, loss, overrides: dict | None = None) -> _AutoTFT:
+        """The neuralforecast AutoTFT, with this wrapper's search settings.
+
+        Args:
+            h (int): Forecast horizon.
+            loss: neuralforecast loss used to train.
+            overrides (dict, optional): Ray Tune entries that replace those of
+                the default search space (ignored when `config` is given).
+        """
         if self.config is None:
             config = _AutoTFT.get_default_config(h=h, backend="ray")
             config["scaler_type"] = tune.choice(["robust"])
+            config.update(overrides or {})
         else:
             config = self.config
         if self.backend == "optuna":
@@ -301,11 +318,19 @@ class AutoNBEATS(Forecaster):
         self.backend = backend
         self.config = config
 
-    def auto_model(self, h: int, loss) -> _AutoNBEATS:
-        """The neuralforecast AutoNBEATS, with this wrapper's search settings."""
+    def auto_model(self, h: int, loss, overrides: dict | None = None) -> _AutoNBEATS:
+        """The neuralforecast AutoNBEATS, with this wrapper's search settings.
+
+        Args:
+            h (int): Forecast horizon.
+            loss: neuralforecast loss used to train.
+            overrides (dict, optional): Ray Tune entries that replace those of
+                the default search space (ignored when `config` is given).
+        """
         if self.config is None:
             config = _AutoNBEATS.get_default_config(h=h, backend="ray")
             config["scaler_type"] = tune.choice(["robust"])
+            config.update(overrides or {})
             if h == 1:
                 config["stack_types"] = ["identity"]
         else:
@@ -418,11 +443,19 @@ class AutoDeepAR(Forecaster):
         self.backend = backend
         self.config = config
 
-    def auto_model(self, h: int, loss) -> _AutoDeepAR:
-        """The neuralforecast AutoDeepAR, with this wrapper's search settings."""
+    def auto_model(self, h: int, loss, overrides: dict | None = None) -> _AutoDeepAR:
+        """The neuralforecast AutoDeepAR, with this wrapper's search settings.
+
+        Args:
+            h (int): Forecast horizon.
+            loss: neuralforecast loss used to train.
+            overrides (dict, optional): Ray Tune entries that replace those of
+                the default search space (ignored when `config` is given).
+        """
         if self.config is None:
             config = _AutoDeepAR.get_default_config(h=h, backend="ray")
             config["scaler_type"] = tune.choice(["robust"])
+            config.update(overrides or {})
         else:
             config = self.config
         if self.backend == "optuna":
@@ -533,11 +566,19 @@ class AutoPatchTST(Forecaster):
         self.backend = backend
         self.config = config
 
-    def auto_model(self, h: int, loss) -> _AutoPatchTST:
-        """The neuralforecast AutoPatchTST, with this wrapper's search settings."""
+    def auto_model(self, h: int, loss, overrides: dict | None = None) -> _AutoPatchTST:
+        """The neuralforecast AutoPatchTST, with this wrapper's search settings.
+
+        Args:
+            h (int): Forecast horizon.
+            loss: neuralforecast loss used to train.
+            overrides (dict, optional): Ray Tune entries that replace those of
+                the default search space (ignored when `config` is given).
+        """
         if self.config is None:
             config = _AutoPatchTST.get_default_config(h=h, backend="ray")
             config["scaler_type"] = tune.choice(["robust"])
+            config.update(overrides or {})
         else:
             config = self.config
         if self.backend == "optuna":
@@ -643,22 +684,57 @@ class AutoNeuralVol(LogVarianceForecaster):
     configuration every `refit_every` days. neuralforecast trains on all the
     values before each re-estimation (the window grows by one day per
     forecast), starting from `context` days.
+
+    The default search spaces of neuralforecast are built from the horizon:
+    with h=1 they look back 1 to 5 days only, and the search scores each
+    trial on a single validation day. For daily volatility, `vol_search`
+    replaces those entries (unless the wrapper was given its own `config`),
+    each trial is scored on the last `validation_days` days, and training
+    stops early when the loss on those days stops improving.
     """
 
     supported_targets = frozenset({"variance"})
     batch_one_step = False
 
+    validation_days: ClassVar[int] = 66
+    """Days held out to score each trial and to stop training early: three
+    months of trading days, the longest look-back of the HAR model."""
+
+    @staticmethod
+    def vol_search() -> dict:
+        """Ray Tune entries for daily volatility on log(r**2).
+
+        - input_size: one, two or three months of trading days (22, 44, 66),
+          the monthly component of the HAR model (Corsi, 2009);
+        - learning_rate: Adam's usual range, 1e-4 to 1e-2;
+        - early_stop_patience_steps and val_check_steps: the loss on the
+          validation days is checked every 50 training steps, and training
+          stops after 5 checks without improvement (neuralforecast's early
+          stopping), instead of always running all of max_steps.
+        """
+        return {
+            "input_size": tune.choice([22, 44, 66]),
+            "learning_rate": tune.loguniform(1e-4, 1e-2),
+            "early_stop_patience_steps": 5,
+            "val_check_steps": 50,
+        }
+
     def _refit_forecasts(
         self, df: pd.DataFrame, n_windows: int, input_size: int
     ) -> np.ndarray:
-        search = NeuralForecast(
-            models=[self.base.auto_model(h=1, loss=MAE())], freq="D"
-        )
-        search.fit(df=df.iloc[:-n_windows])
-        auto = search.models[0]  # the fitted copy kept by NeuralForecast
-        model = auto.cls_model(**best_config(auto))
+        # MSE: the mean of log(r**2), the quantity whose level the smearing
+        # (LogVarianceForecaster._smearing) turns into a variance.
+        auto = self.base.auto_model(h=1, loss=MSE(), overrides=self.vol_search())
+        search = NeuralForecast(models=[auto], freq="D")
+        search.fit(df=df.iloc[:-n_windows], val_size=self.validation_days)
+        fitted = search.models[0]  # the fitted copy kept by NeuralForecast
+        model = fitted.cls_model(**best_config(fitted))
         cv = NeuralForecast(models=[model], freq="D").cross_validation(
-            df=df, n_windows=n_windows, step_size=1, refit=self.refit_every
+            df=df,
+            n_windows=n_windows,
+            step_size=1,
+            refit=self.refit_every,
+            val_size=self.validation_days,
         )
         return cv.sort_values("ds")[str(model)].to_numpy()
 

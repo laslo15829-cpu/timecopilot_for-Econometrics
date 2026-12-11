@@ -137,18 +137,40 @@ def tail_factors(fit, alpha: float) -> tuple[float, float]:
     return q, float(dist.partial_moment(1, q, p)) / alpha
 
 
+def mean_path(fit, h: int) -> np.ndarray:
+    """The forecast mean of the returns over h steps (zeros for a zero-mean
+    model or the fallback)."""
+    if fit is None or not fit.mean_forecast:
+        return np.zeros(h)
+    return np.asarray(fit.mean_forecast[:h], dtype=float)
+
+
 def add_risk_columns(fcst_df, model, fits_by_id, alpha=0.01):
-    """Add sigma, VaR and ES columns (positive losses, zero-mean returns)."""
+    """Add sigma, VaR and ES columns (positive losses). The quantile of the
+    returns is mean + sigma * the innovation quantile; the mean is zero
+    unless the model forecasts one (AR, HAR, in-mean)."""
     out = fcst_df.copy()
     pct = round(100 * (1 - alpha))
     factors = {
         uid: tail_factors(fits_by_id.get(uid), alpha)
         for uid in out["unique_id"].unique()
     }
+    mean = np.concatenate(
+        [
+            mean_path(fits_by_id.get(uid), len(g))
+            for uid, g in out.groupby("unique_id", sort=False)
+        ]
+    )
+    out = pd.concat(
+        [g for _, g in out.groupby("unique_id", sort=False)], ignore_index=True
+    )
     sigma = np.sqrt(out[model])
+    out[f"{model}-mean"] = mean
     out[f"{model}-sigma"] = sigma
-    out[f"{model}-VaR-{pct}"] = -out["unique_id"].map(lambda u: factors[u][0]) * sigma
-    out[f"{model}-ES-{pct}"] = -out["unique_id"].map(lambda u: factors[u][1]) * sigma
+    q = out["unique_id"].map(lambda u: factors[u][0])
+    es = out["unique_id"].map(lambda u: factors[u][1])
+    out[f"{model}-VaR-{pct}"] = -(mean + q * sigma)
+    out[f"{model}-ES-{pct}"] = -(mean + es * sigma)
     return out
 
 

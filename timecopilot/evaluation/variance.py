@@ -22,6 +22,7 @@ from .measures import (
     dm_summary,
     looks_like_prices,
     mcs_summary,
+    mean_path,
     qlike,
     qlike_pointwise,
     tail_factors,
@@ -320,11 +321,13 @@ def var_backtest(
     for s, (variance, fits) in zip(series, results, strict=True):
         out = s.iloc[-n_test:][["unique_id", "ds", "y"]].copy()
         q, es = np.array([tail_factors(fit, alpha) for fit in fits]).T
+        mean = np.array([mean_path(fit, 1)[0] for fit in fits])
         sigma = np.sqrt(variance)
         out[alias] = variance
+        out[f"{alias}-mean"] = mean
         out[f"{alias}-sigma"] = sigma
-        out[f"{alias}-VaR-{pct}"] = -q * sigma
-        out[f"{alias}-ES-{pct}"] = -es * sigma
+        out[f"{alias}-VaR-{pct}"] = -(mean + q * sigma)
+        out[f"{alias}-ES-{pct}"] = -(mean + es * sigma)
         frames.append(out)
     bt = pd.concat(frames, ignore_index=True)
     bt[f"{alias}-anomaly"] = bt["y"] < -bt[f"{alias}-VaR-{pct}"]

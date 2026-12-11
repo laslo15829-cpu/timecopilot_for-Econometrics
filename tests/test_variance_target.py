@@ -82,6 +82,7 @@ def test_analyze_with_variance_target():
         "unique_id",
         "ds",
         "GARCH",
+        "GARCH-mean",  # PR 11: forecast mean of the returns (0 for GARCH)
         "GARCH-sigma",
         "GARCH-VaR-99",
         "GARCH-ES-99",

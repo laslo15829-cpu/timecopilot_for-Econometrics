@@ -700,23 +700,34 @@ class AutoNeuralVol(LogVarianceForecaster):
     """Days held out to score each trial and to stop training early: three
     months of trading days, the longest look-back of the HAR model."""
 
-    @staticmethod
-    def vol_search() -> dict:
+    regularization: ClassVar[dict] = {}
+    """Ray Tune entries of each model that limit overfitting (dropout, size
+    of the layers), added to `vol_search`."""
+
+    @classmethod
+    def vol_search(cls) -> dict:
         """Ray Tune entries for daily volatility on log(r**2).
 
         - input_size: one, two or three months of trading days (22, 44, 66),
           the monthly component of the HAR model (Corsi, 2009);
         - learning_rate: Adam's usual range, 1e-4 to 1e-2;
-        - early_stop_patience_steps and val_check_steps: the loss on the
-          validation days is checked every 50 training steps, and training
-          stops after 5 checks without improvement (neuralforecast's early
-          stopping), instead of always running all of max_steps.
+        - max_steps: 100 to 300 training steps. One series of about a
+          thousand days fits in one batch, so each step is a full pass;
+        - val_check_steps and early_stop_patience_steps: the loss on the
+          validation days is checked every 10 steps, and training stops
+          after 3 checks without improvement (neuralforecast's early
+          stopping);
+        - `regularization`: dropout and smaller layers, since log(r**2) is
+          mostly noise (variance about 4.93, that of log chi2(1)) and the
+          default networks, with millions of parameters, learn it by heart.
         """
         return {
             "input_size": tune.choice([22, 44, 66]),
             "learning_rate": tune.loguniform(1e-4, 1e-2),
-            "early_stop_patience_steps": 5,
-            "val_check_steps": 50,
+            "max_steps": tune.choice([100, 200, 300]),
+            "val_check_steps": 10,
+            "early_stop_patience_steps": 3,
+            **cls.regularization,
         }
 
     def _refit_forecasts(
@@ -743,6 +754,10 @@ class AutoNHITSVol(AutoNeuralVol):
     """AutoNHITS on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
+    regularization = {
+        "dropout_prob_theta": tune.choice([0.1, 0.3]),
+        "mlp_units": tune.choice([3 * [[64, 64]], 3 * [[128, 128]]]),
+    }
 
     def __init__(self, alias: str = "AutoNHITSVol", context: int = 1024, **kwargs):
         super().__init__(AutoNHITS(**kwargs), alias, context)
@@ -752,6 +767,8 @@ class AutoNBEATSVol(AutoNeuralVol):
     """AutoNBEATS on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
+    # smaller layers only: NBEATS raises NotImplementedError on dropout
+    regularization = {"mlp_units": tune.choice([3 * [[64, 64]], 3 * [[128, 128]]])}
 
     def __init__(self, alias: str = "AutoNBEATSVol", context: int = 1024, **kwargs):
         super().__init__(AutoNBEATS(**kwargs), alias, context)
@@ -761,6 +778,10 @@ class AutoTFTVol(AutoNeuralVol):
     """AutoTFT on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
+    regularization = {
+        "dropout": tune.choice([0.1, 0.3]),
+        "hidden_size": tune.choice([32, 64]),
+    }
 
     def __init__(self, alias: str = "AutoTFTVol", context: int = 1024, **kwargs):
         super().__init__(AutoTFT(**kwargs), alias, context)
@@ -770,6 +791,7 @@ class AutoDeepARVol(AutoNeuralVol):
     """AutoDeepAR on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
+    regularization = {"lstm_dropout": tune.choice([0.1, 0.3])}
 
     def __init__(self, alias: str = "AutoDeepARVol", context: int = 1024, **kwargs):
         super().__init__(AutoDeepAR(**kwargs), alias, context)
@@ -779,6 +801,11 @@ class AutoPatchTSTVol(AutoNeuralVol):
     """AutoPatchTST on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
+    regularization = {
+        "dropout": tune.choice([0.2, 0.3]),
+        "fc_dropout": tune.choice([0.2, 0.3]),
+        "hidden_size": tune.choice([16, 64]),
+    }
 
     def __init__(self, alias: str = "AutoPatchTSTVol", context: int = 1024, **kwargs):
         super().__init__(AutoPatchTST(**kwargs), alias, context)

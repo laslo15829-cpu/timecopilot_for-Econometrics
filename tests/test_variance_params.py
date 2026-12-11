@@ -2,6 +2,8 @@
 features and squared-error loss for the ML models, daily look-backs for the
 neural models."""
 
+import inspect
+
 import numpy as np
 import optuna
 import pytest
@@ -15,7 +17,15 @@ from timecopilot.models.ml import (
     AutoRidgeVol,
     AutoXGBoostVol,
 )
-from timecopilot.models.neural import AutoNeuralVol, AutoNHITS
+from timecopilot.models.neural import (
+    AutoDeepARVol,
+    AutoNBEATSVol,
+    AutoNeuralVol,
+    AutoNHITS,
+    AutoNHITSVol,
+    AutoPatchTSTVol,
+    AutoTFTVol,
+)
 from timecopilot.models.stats import AutoARIMAVol
 
 
@@ -98,11 +108,23 @@ def test_ml_refit_runs():
 
 def test_neural_search_is_daily():
     auto = AutoNHITS(backend="ray").auto_model(
-        h=1, loss=MSE(), overrides=AutoNeuralVol.vol_search()
+        h=1, loss=MSE(), overrides=AutoNHITSVol.vol_search()
     )
     assert auto.config["input_size"].categories == [22, 44, 66]
     assert auto.config["learning_rate"].upper == pytest.approx(1e-2)
-    assert auto.config["early_stop_patience_steps"] == 5
+    assert max(auto.config["max_steps"].categories) <= 300
+    assert auto.config["val_check_steps"] == 10
+    assert auto.config["early_stop_patience_steps"] == 3
+    assert min(auto.config["dropout_prob_theta"].categories) > 0
+
+
+@pytest.mark.parametrize(
+    "cls", [AutoNHITSVol, AutoNBEATSVol, AutoTFTVol, AutoDeepARVol, AutoPatchTSTVol]
+)
+def test_neural_regularization_names_exist(cls):
+    params = inspect.signature(cls().base.auto_model(1, MSE()).cls_model).parameters
+    assert cls.regularization
+    assert set(cls.regularization) <= set(params)
 
 
 def test_neural_user_config_wins():

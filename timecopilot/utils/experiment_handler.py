@@ -141,12 +141,44 @@ class ExperimentDatasetParser:
         params.freq = params.freq or maybe_infer_freq(df, freq=None)
         params.seasonality = params.seasonality or get_seasonality(params.freq)
         params.h = params.h or 2 * params.seasonality
-        # Priority: the explicit argument, then the target's keywords in the
-        # query (deterministic), then the LLM's reading, then "mean".
-        from_llm = (params.target or "").strip().lower()
-        from_llm = from_llm if from_llm in TARGETS else None
-        params.target = target or target_from_text(query) or from_llm or "mean"
-        return ExperimentDataset(df=df, **params.dict())
+        params.target, note = ExperimentDatasetParser._resolve_target(
+            target, query, params.target
+        )
+        return ExperimentDataset(df=df, target_note=note, **params.dict())
+
+    @staticmethod
+    def _resolve_target(
+        explicit: str | None, query: str | None, from_llm: str | None
+    ) -> tuple[str, str]:
+        """The target, and a note when two readings of the input disagree.
+
+        Priority: the explicit argument, then the target's keywords in the
+        query (deterministic), then the LLM's reading of the query, then
+        "mean". An unknown explicit target raises ValueError; an unknown
+        reading by the LLM is ignored.
+        """
+        if explicit is not None:
+            explicit = get_target(explicit.strip().lower()).name
+        llm = (from_llm or "").strip().lower()
+        readings = {
+            "the target argument": explicit,
+            "the query's keywords": target_from_text(query),
+            "the LLM's reading of the query": llm if llm in TARGETS else None,
+        }
+        found = {source: name for source, name in readings.items() if name}
+        if not found:
+            return "mean", ""
+        source, chosen = next(iter(found.items()))
+        others = [f"{s} names {n!r}" for s, n in found.items() if n != chosen]
+        if not others:
+            return chosen, ""
+        note = (
+            f"Target {chosen!r} taken from {source}, but "
+            + " and ".join(others)
+            + f". Using {chosen!r}; pass target= to choose."
+        )
+        warn_user(note, stacklevel=4)
+        return chosen, note
 
     @staticmethod
     def _build_params(
@@ -211,6 +243,9 @@ class ExperimentDataset:
     h: int
     seasonality: int
     target: str = "mean"
+    target_note: str = ""
+    """Set when two readings of the input name different targets (see
+    ExperimentDatasetParser._resolve_target); added to the report."""
     time_budget: float | None = None
     """Seconds allowed on top of the models always compared (None: no limit).
     Set by the agent."""

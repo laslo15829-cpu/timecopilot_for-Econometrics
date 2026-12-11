@@ -34,6 +34,17 @@ class Forecaster(_Forecaster):
     """Forecast targets this model can handle (e.g. `"mean"` for the level of
     the series). Used to pick the models that fit the requested target."""
 
+    selects_specification: ClassVar[bool] = False
+    """True for the Auto models, which choose a specification (ARIMA order,
+    ETS components...) before estimating it: see `fixed_specification`."""
+
+    def fixed_specification(self, y: np.ndarray, freq: str) -> "Forecaster":
+        """This model with the specification it chooses on `y`, kept fixed:
+        afterwards only the coefficients are re-estimated (Box-Jenkins
+        identification once, then estimation). Overridden by the Auto models;
+        the others have nothing to choose and return themselves."""
+        return self
+
     def _ensure_forecaster_state(self) -> None:
         if not hasattr(self, "exog_strategy"):
             self.exog_strategy = normalize_exog_strategy(False)

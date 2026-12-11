@@ -10,6 +10,7 @@ from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
+from . import estimation
 from .measures import (
     check_no_nan,
     dm_summary,
@@ -456,3 +457,19 @@ def plot(df, fcst_df, models, anomalies_df=None):
     return Forecaster.plot(
         df=df, forecasts_df=fcst_df, models=models, engine="matplotlib", max_ids=5
     )
+
+
+def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
+    """Estimation of the mean on all the data (no forecast evaluation): the
+    exogenous columns of `df` enter the models tagged `exogenous` as
+    contemporaneous regressors (no lag by h: nothing is forecast). The
+    multivariate models estimate the series jointly when there are at least
+    two on the same dates. Returns the table and the notes (estimation)."""
+    table, notes = estimation.estimate_models(df, h, freq, models)
+    cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
+    if cols:
+        notes.append(
+            "Exogenous regressors, in this order (statsmodels names them by "
+            f"position: x1 or x0.L0 for the first): {', '.join(cols)}."
+        )
+    return table, notes

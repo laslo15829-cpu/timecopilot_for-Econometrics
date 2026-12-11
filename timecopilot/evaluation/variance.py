@@ -14,6 +14,7 @@ import pandas as pd
 from utilsforecast.evaluation import evaluate
 
 from ..forecaster import TimeCopilotForecaster
+from . import estimation
 from .measures import (
     add_risk_columns,
     backtest_summary,
@@ -477,3 +478,22 @@ def plot(df, fcst_df, model, backtest_df=None, unique_id=None, last=TEST_DAYS):
     ax.set_title(f"{uid}: {model} volatility")
     ax.legend(loc="upper left")
     return fig
+
+
+def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
+    """Estimation of the variance models on all the returns (no forecast
+    evaluation). Only the models that are always compared (not `optional`)
+    are estimated: the optional ones (machine learning, neural, foundation)
+    give no standard errors. The variance models take no regressors: the
+    exogenous columns are left out, and a note says so."""
+    keys = ["unique_id", "ds", "y"]
+    extra = [c for c in df.columns if c not in keys]
+    table, notes = estimation.estimate_models(
+        df[keys], h, freq, [m for m in models if not m.optional]
+    )
+    if extra:
+        notes.append(
+            "Exogenous columns not used (the variance models take no "
+            f"regressors): {', '.join(extra)}."
+        )
+    return table, notes

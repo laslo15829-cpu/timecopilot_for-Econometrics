@@ -99,6 +99,9 @@ class VolatilityFit:
     none: parameters set rather than estimated, or no likelihood)."""
     pvalues: dict[str, float] = field(default_factory=dict)
     """Two-sided p-value of each estimated parameter (same keys)."""
+    mean_forecast: tuple[float, ...] = ()
+    """Forecast conditional mean of the returns at each step of the horizon
+    (empty: zero mean, the default of the variance models)."""
 
 
 class VolatilityForecaster(Forecaster):

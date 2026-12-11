@@ -91,6 +91,9 @@ def test_every_default_mean_model_declares_if_it_selects():
         "SARIMAX",
         "ARDL",
         "UnobservedComponentsX",
+        "VAR",
+        "VECM",
+        "DynamicFactor",
     }
     assert all(isinstance(m, Forecaster) for m in DEFAULT_MODELS)
 

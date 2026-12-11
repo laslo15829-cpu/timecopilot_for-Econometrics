@@ -38,7 +38,14 @@ from .evaluation import TARGETS, get_target
 from .forecaster import Forecaster
 from .models import foundation
 from .models.adapters.sktime import SKTimeAdapter
-from .models.econometrics import ARDL, SARIMAX, UnobservedComponentsX
+from .models.econometrics import (
+    ARDL,
+    SARIMAX,
+    VAR,
+    VECM,
+    DynamicFactor,
+    UnobservedComponentsX,
+)
 from .models.ml import (
     AutoCatboostVol,
     AutoElasticNetVol,
@@ -114,6 +121,11 @@ DEFAULT_MODELS: list[Forecaster] = [
     SARIMAX(),
     ARDL(),
     UnobservedComponentsX(),
+    # multivariate models: the series of a panel jointly (left out with one
+    # series); VARMA is not compared by default (slow, often not identified)
+    VAR(),
+    VECM(),
+    DynamicFactor(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [

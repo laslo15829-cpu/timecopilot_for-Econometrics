@@ -154,6 +154,9 @@ def test_default_models_are_frozen():
         "SARIMAX",
         "ARDL",
         "UnobservedComponentsX",
+        "VAR",
+        "VECM",
+        "DynamicFactor",
     ]
 
 

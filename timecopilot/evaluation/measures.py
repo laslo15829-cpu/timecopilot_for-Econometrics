@@ -319,3 +319,17 @@ def granger_summary(df: pd.DataFrame, exog_df: pd.DataFrame) -> str:
             how = "first differences" if diff else "levels"
             lines.append(f"{uid}: {c} p={p:.3f} ({lags} lag(s), {how})")
     return "\n".join(lines)
+
+
+def granger_pairs(df: pd.DataFrame) -> str:
+    """Granger test of every ordered pair of series of a panel observed on
+    the same dates ("b does not cause a")."""
+    wide = df.pivot(index="ds", columns="unique_id", values="y")
+    lines = ['Granger causality between the series (null: "b does not cause a"):']
+    for a in wide.columns:
+        for b in wide.columns:
+            if a != b:
+                p, lags, diff = granger_pvalue(wide[a], wide[b])
+                how = "first differences" if diff else "levels"
+                lines.append(f"{b} -> {a}: p={p:.3f} ({lags} lag(s), {how})")
+    return "\n".join(lines)

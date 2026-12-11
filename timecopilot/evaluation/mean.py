@@ -10,7 +10,13 @@ from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
-from .measures import check_no_nan, dm_summary, granger_summary, mcs_summary
+from .measures import (
+    check_no_nan,
+    dm_summary,
+    granger_pairs,
+    granger_summary,
+    mcs_summary,
+)
 
 BASELINE = "SeasonalNaive"
 METRIC = "MASE"
@@ -116,6 +122,41 @@ def exog_text(dataset, models) -> str:
     )
 
 
+def joint(dataset) -> bool:
+    """Whether the panel can be modelled jointly: at least two series,
+    observed on the same dates."""
+    dates = dataset.df.groupby("unique_id")["ds"].apply(tuple)
+    return len(dates) > 1 and dates.nunique() == 1
+
+
+def usable(dataset, models) -> tuple[list, str]:
+    """The models that can run on the dataset, and a note on those left out
+    (the multivariate models without a joint panel)."""
+    if joint(dataset):
+        return list(models), ""
+    out = [m.alias for m in models if m.multivariate]
+    kept = [m for m in models if not m.multivariate]
+    note = (
+        f"Left out: {', '.join(out)} (multivariate models need at least two "
+        "series observed on the same dates)."
+        if out
+        else ""
+    )
+    return kept, note
+
+
+def _joint_cross_validation(dataset, models, df, kwargs) -> pd.DataFrame:
+    """Cross-validation of the multivariate models: the specification is
+    chosen once on the history of all the series side by side, then only the
+    coefficients are re-estimated in each window."""
+    first = history(dataset).merge(
+        df.drop(columns="y"), on=["unique_id", "ds"], how="left"
+    )
+    Y, X = models[0].joint_history(first)
+    fixed = [m.fixed_specification(Y, dataset.freq, X) for m in models]
+    return TimeCopilotForecaster(models=fixed).cross_validation(df=df, **kwargs)
+
+
 def _cross_validation(dataset, models, n: int) -> pd.DataFrame:
     """Rolling cross-validation of n windows. An Auto model chooses its
     specification once per series, on the history before the first window,
@@ -126,8 +167,16 @@ def _cross_validation(dataset, models, n: int) -> pd.DataFrame:
     exog_cols = [c for c in full.columns if c not in ("unique_id", "ds", "y")]
     keys = ["unique_id", "ds", "cutoff", "y"]
     parts = []
+    multi = [m for m in models if m.multivariate]
+    if multi:
+        df = full if dataset.exog_df is not None else dataset.df
+        parts.append(
+            _joint_cross_validation(dataset, multi, df, kwargs).set_index(keys)
+        )
     for exog in (False, True):
-        group = [m for m in models if uses_exog(dataset, m) == exog]
+        group = [
+            m for m in models if uses_exog(dataset, m) == exog and not m.multivariate
+        ]
         df = full if exog else dataset.df
         plain = [m for m in group if not m.selects_specification]
         auto = [m for m in group if m.selects_specification]
@@ -190,6 +239,7 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
         every window (the last one scores the chosen model), and the text of
         the tests.
     """
+    models, left_out = usable(dataset, models)
     n = n_windows(dataset)
     train = history(dataset)
     cv = _add_scale(_cross_validation(dataset, models, n), train, dataset.seasonality)
@@ -208,7 +258,9 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
             "the score of the chosen model is optimistic."
         ),
         exog_text(dataset, models),
+        left_out,
         granger_summary(train, dataset.exog_df) if dataset.exog_df is not None else "",
+        granger_pairs(train) if any(m.multivariate for m in models) else "",
         dm_summary(sel, eval_df, aliases, BASELINE, dataset.h, losses=losses),
         mcs_summary(sel, aliases, losses=losses),
         diagnostics(train, dataset.seasonality),
@@ -235,6 +287,8 @@ def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
     """Point forecast of one model, with the exogenous values over the
     horizon when it takes them. Returns fcst_df, no fits, and the text on
     the exogenous columns."""
+    if model.multivariate and not joint(dataset):
+        raise ValueError(usable(dataset, [model])[1])
     exog = uses_exog(dataset, model)
     fcst_df = TimeCopilotForecaster(models=[model]).forecast(
         df=with_exog(dataset) if exog else dataset.df,
@@ -242,10 +296,11 @@ def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
         freq=dataset.freq,
         X_df=dataset.X_df if exog else None,
     )
+    inference = model.inference_text()
     return (
         fcst_df,
         None,
-        "\n".join(filter(None, [exog_text(dataset, [model]), model.inference_text()])),
+        "\n".join(filter(None, [exog_text(dataset, [model]), inference])),
     )
 
 
@@ -253,24 +308,43 @@ def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
     """Values outside the model's own prediction interval at `level`, over
     rolling windows of one season after the first two seasons of each series:
     each interval is forecast without the values it judges. An Auto model
-    chooses its specification once, on those first seasons."""
+    chooses its specification once, on those first seasons (a multivariate
+    model, on those of all the series side by side)."""
     h = dataset.seasonality
     first_fit = 2 * h
     lo, hi = f"{model.alias}-lo-{level}", f"{model.alias}-hi-{level}"
     parts = []
-    for _, series in dataset.df.groupby("unique_id", sort=False):
-        windows = max((len(series) - first_fit) // h, 1)
-        y = series["y"].to_numpy(dtype=float)[: len(series) - windows * h]
-        fitted = model.fixed_specification(y, dataset.freq)
+    if model.multivariate:
+        if not joint(dataset):
+            raise ValueError(usable(dataset, [model])[1])
+        n = dataset.df.groupby("unique_id").size().iloc[0]
+        windows = max((n - first_fit) // h, 1)
+        first = dataset.df.groupby("unique_id").head(n - windows * h)
+        Y, X = model.joint_history(first)
+        fitted = model.fixed_specification(Y, dataset.freq, X)
         parts.append(
             fitted.cross_validation(
-                df=series[["unique_id", "ds", "y"]],
+                df=dataset.df[["unique_id", "ds", "y"]],
                 h=h,
                 freq=dataset.freq,
                 n_windows=windows,
                 level=[level],
             )
         )
+    else:
+        for _, series in dataset.df.groupby("unique_id", sort=False):
+            windows = max((len(series) - first_fit) // h, 1)
+            y = series["y"].to_numpy(dtype=float)[: len(series) - windows * h]
+            fitted = model.fixed_specification(y, dataset.freq)
+            parts.append(
+                fitted.cross_validation(
+                    df=series[["unique_id", "ds", "y"]],
+                    h=h,
+                    freq=dataset.freq,
+                    n_windows=windows,
+                    level=[level],
+                )
+            )
     cv = pd.concat(parts, ignore_index=True)
     cv[f"{model.alias}-anomaly"] = (cv["y"] < cv[lo]) | (cv["y"] > cv[hi])
     return cv[

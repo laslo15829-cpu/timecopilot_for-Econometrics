@@ -41,11 +41,17 @@ def qlike(
 # --- comparison of forecasts ------------------------------------------------
 
 
-def mcs_summary(cv_df, models, size: float = 0.10) -> str:
-    """Hansen's Model Confidence Set (arch.bootstrap.MCS) on the QLIKE losses."""
+def qlike_losses(cv_df, models) -> pd.DataFrame:
+    """QLIKE loss of each forecast, one column per model."""
+    return pd.DataFrame({m: qlike_pointwise(cv_df["y"], cv_df[m]) for m in models})
+
+
+def mcs_summary(cv_df, models, size: float = 0.10, losses=None) -> str:
+    """Hansen's Model Confidence Set (arch.bootstrap.MCS) on the pointwise
+    losses (default: QLIKE), one column per model."""
     from arch.bootstrap import MCS
 
-    losses = pd.DataFrame({m: qlike_pointwise(cv_df["y"], cv_df[m]) for m in models})
+    losses = qlike_losses(cv_df, models) if losses is None else losses
     # Models with identical forecasts (AutoGARCH choosing the GARCH(1,1)) have a
     # zero loss difference, which MCS cannot handle: test one of each group.
     same = {
@@ -67,15 +73,21 @@ def mcs_summary(cv_df, models, size: float = 0.10) -> str:
     )
 
 
-def dm_summary(cv_df, eval_df, models, baseline: str = "EWMA", h: int = 1) -> str:
+def dm_summary(
+    cv_df, eval_df, models, baseline: str = "EWMA", h: int = 1, losses=None
+) -> str:
     """Diebold-Mariano tests (dieboldmariano package, Harvey correction) of the
-    best model against the runner-up and against the baseline, on QLIKE."""
+    best model against the runner-up and against the baseline, on the
+    pointwise losses (default: QLIKE), one column per model."""
     from dieboldmariano import ZeroVarianceException, dm_test
 
+    losses = qlike_losses(cv_df, models) if losses is None else losses
     scores = {m: float(eval_df[m].iloc[0]) for m in models}
     ranked = sorted(scores, key=scores.get)
     best = ranked[0]
-    y = cv_df["y"].tolist()
+    # dm_test applies loss(actual, forecast) to each point: with the losses
+    # already computed, the "forecasts" are the losses and loss() returns them.
+    zeros = [0.0] * len(losses)
     same = [m for m in ranked[1:] if np.allclose(cv_df[m], cv_df[best])]
     lines = [f"{m} gives the same forecasts as {best}" for m in same]
     different = [m for m in ranked[1:] if m not in same]
@@ -84,10 +96,10 @@ def dm_summary(cv_df, eval_df, models, baseline: str = "EWMA", h: int = 1) -> st
             continue
         try:
             stat, p = dm_test(
-                y,
-                cv_df[best].tolist(),
-                cv_df[other].tolist(),
-                loss=lambda a, v: float(qlike_pointwise(a, v)),
+                zeros,
+                losses[best].tolist(),
+                losses[other].tolist(),
+                loss=lambda _, loss: loss,
                 h=h,
                 variance_estimator="bartlett",
             )

@@ -1,5 +1,6 @@
 import os
 
+import numpy as np
 import pandas as pd
 from neuralforecast import NeuralForecast
 from neuralforecast.auto import (
@@ -69,6 +70,25 @@ class AutoNHITS(Forecaster):
         self.backend = backend
         self.config = config
 
+    def auto_model(self, h: int, loss) -> _AutoNHITS:
+        """The neuralforecast AutoNHITS, with this wrapper's search settings."""
+        if self.config is None:
+            config = _AutoNHITS.get_default_config(h=h, backend="ray")
+            config["scaler_type"] = tune.choice(["robust"])
+        else:
+            config = self.config
+
+        if self.backend == "optuna":
+            config = _AutoNHITS._ray_config_to_optuna(config)
+        return _AutoNHITS(
+            h=h,
+            loss=loss,
+            alias=self.alias,
+            num_samples=self.num_samples,
+            backend=self.backend,
+            config=config,
+        )
+
     def forecast(
         self,
         df: pd.DataFrame,
@@ -133,23 +153,8 @@ class AutoNHITS(Forecaster):
         inferred_freq = self._maybe_infer_freq(df, freq)
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
-        if self.config is None:
-            config = _AutoNHITS.get_default_config(h=h, backend="ray")
-            config["scaler_type"] = tune.choice(["robust"])
-        else:
-            config = self.config
-
-        if self.backend == "optuna":
-            config = _AutoNHITS._ray_config_to_optuna(config)
         fcst_df = run_neuralforecast_model(
-            model=_AutoNHITS(
-                h=h,
-                loss=loss,
-                alias=self.alias,
-                num_samples=self.num_samples,
-                backend=self.backend,
-                config=config,
-            ),
+            model=self.auto_model(h, loss),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
@@ -180,6 +185,24 @@ class AutoTFT(Forecaster):
         self.num_samples = num_samples
         self.backend = backend
         self.config = config
+
+    def auto_model(self, h: int, loss) -> _AutoTFT:
+        """The neuralforecast AutoTFT, with this wrapper's search settings."""
+        if self.config is None:
+            config = _AutoTFT.get_default_config(h=h, backend="ray")
+            config["scaler_type"] = tune.choice(["robust"])
+        else:
+            config = self.config
+        if self.backend == "optuna":
+            config = _AutoTFT._ray_config_to_optuna(config)
+        return _AutoTFT(
+            h=h,
+            loss=loss,
+            alias=self.alias,
+            num_samples=self.num_samples,
+            backend=self.backend,
+            config=config,
+        )
 
     def forecast(
         self,
@@ -245,22 +268,8 @@ class AutoTFT(Forecaster):
         inferred_freq = self._maybe_infer_freq(df, freq)
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
-        if self.config is None:
-            config = _AutoTFT.get_default_config(h=h, backend="ray")
-            config["scaler_type"] = tune.choice(["robust"])
-        else:
-            config = self.config
-        if self.backend == "optuna":
-            config = _AutoTFT._ray_config_to_optuna(config)
         fcst_df = run_neuralforecast_model(
-            model=_AutoTFT(
-                h=h,
-                loss=loss,
-                alias=self.alias,
-                num_samples=self.num_samples,
-                backend=self.backend,
-                config=config,
-            ),
+            model=self.auto_model(h, loss),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
@@ -291,6 +300,26 @@ class AutoNBEATS(Forecaster):
         self.num_samples = num_samples
         self.backend = backend
         self.config = config
+
+    def auto_model(self, h: int, loss) -> _AutoNBEATS:
+        """The neuralforecast AutoNBEATS, with this wrapper's search settings."""
+        if self.config is None:
+            config = _AutoNBEATS.get_default_config(h=h, backend="ray")
+            config["scaler_type"] = tune.choice(["robust"])
+            if h == 1:
+                config["stack_types"] = ["identity"]
+        else:
+            config = self.config
+        if self.backend == "optuna":
+            config = _AutoNBEATS._ray_config_to_optuna(config)
+        return _AutoNBEATS(
+            h=h,
+            loss=loss,
+            alias=self.alias,
+            num_samples=self.num_samples,
+            backend=self.backend,
+            config=config,
+        )
 
     def forecast(
         self,
@@ -350,31 +379,14 @@ class AutoNBEATS(Forecaster):
             )
         if level is not None:
             raise ValueError(
-                "Level is not supported for AutoNBEATS. "
-                "Please use `quantiles` instead."
+                "Level is not supported for AutoNBEATS. Please use `quantiles` instead."
             )
 
         inferred_freq = self._maybe_infer_freq(df, freq)
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
-        if self.config is None:
-            config = _AutoNBEATS.get_default_config(h=h, backend="ray")
-            config["scaler_type"] = tune.choice(["robust"])
-            if h == 1:
-                config["stack_types"] = ["identity"]
-        else:
-            config = self.config
-        if self.backend == "optuna":
-            config = _AutoNBEATS._ray_config_to_optuna(config)
         fcst_df = run_neuralforecast_model(
-            model=_AutoNBEATS(
-                h=h,
-                loss=loss,
-                alias=self.alias,
-                num_samples=self.num_samples,
-                backend=self.backend,
-                config=config,
-            ),
+            model=self.auto_model(h, loss),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
@@ -405,6 +417,24 @@ class AutoDeepAR(Forecaster):
         self.num_samples = num_samples
         self.backend = backend
         self.config = config
+
+    def auto_model(self, h: int, loss) -> _AutoDeepAR:
+        """The neuralforecast AutoDeepAR, with this wrapper's search settings."""
+        if self.config is None:
+            config = _AutoDeepAR.get_default_config(h=h, backend="ray")
+            config["scaler_type"] = tune.choice(["robust"])
+        else:
+            config = self.config
+        if self.backend == "optuna":
+            config = _AutoDeepAR._ray_config_to_optuna(config)
+        return _AutoDeepAR(
+            h=h,
+            loss=loss,
+            alias=self.alias,
+            num_samples=self.num_samples,
+            backend=self.backend,
+            config=config,
+        )
 
     def forecast(
         self,
@@ -464,29 +494,14 @@ class AutoDeepAR(Forecaster):
             )
         if level is not None:
             raise ValueError(
-                "Level is not supported for AutoDeepAR. "
-                "Please use `quantiles` instead."
+                "Level is not supported for AutoDeepAR. Please use `quantiles` instead."
             )
 
         inferred_freq = self._maybe_infer_freq(df, freq)
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
-        if self.config is None:
-            config = _AutoDeepAR.get_default_config(h=h, backend="ray")
-            config["scaler_type"] = tune.choice(["robust"])
-        else:
-            config = self.config
-        if self.backend == "optuna":
-            config = _AutoDeepAR._ray_config_to_optuna(config)
         fcst_df = run_neuralforecast_model(
-            model=_AutoDeepAR(
-                h=h,
-                loss=loss,
-                alias=self.alias,
-                num_samples=self.num_samples,
-                backend=self.backend,
-                config=config,
-            ),
+            model=self.auto_model(h, loss),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
@@ -517,6 +532,24 @@ class AutoPatchTST(Forecaster):
         self.num_samples = num_samples
         self.backend = backend
         self.config = config
+
+    def auto_model(self, h: int, loss) -> _AutoPatchTST:
+        """The neuralforecast AutoPatchTST, with this wrapper's search settings."""
+        if self.config is None:
+            config = _AutoPatchTST.get_default_config(h=h, backend="ray")
+            config["scaler_type"] = tune.choice(["robust"])
+        else:
+            config = self.config
+        if self.backend == "optuna":
+            config = _AutoPatchTST._ray_config_to_optuna(config)
+        return _AutoPatchTST(
+            h=h,
+            loss=loss,
+            alias=self.alias,
+            num_samples=self.num_samples,
+            backend=self.backend,
+            config=config,
+        )
 
     def forecast(
         self,
@@ -583,22 +616,8 @@ class AutoPatchTST(Forecaster):
         inferred_freq = self._maybe_infer_freq(df, freq)
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
-        if self.config is None:
-            config = _AutoPatchTST.get_default_config(h=h, backend="ray")
-            config["scaler_type"] = tune.choice(["robust"])
-        else:
-            config = self.config
-        if self.backend == "optuna":
-            config = _AutoPatchTST._ray_config_to_optuna(config)
         fcst_df = run_neuralforecast_model(
-            model=_AutoPatchTST(
-                h=h,
-                loss=loss,
-                alias=self.alias,
-                num_samples=self.num_samples,
-                backend=self.backend,
-                config=config,
-            ),
+            model=self.auto_model(h, loss),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
@@ -607,71 +626,83 @@ class AutoPatchTST(Forecaster):
         return fcst_df
 
 
-class AutoNHITSVol(LogVarianceForecaster):
-    """AutoNHITS on log(r**2), for the variance target.
+def best_config(auto) -> dict:
+    """Best configuration found by a fitted neuralforecast Auto model, read as
+    BaseAuto.fit reads it before its final fit."""
+    if auto.backend == "ray":
+        return auto.results.get_best_result().config
+    return auto.results.best_trial.user_attrs["ALL_PARAMS"]
 
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
+
+class AutoNeuralVol(LogVarianceForecaster):
+    """Shared part of the neuralforecast Auto models on log(r**2).
+
+    Global models: in the one-day-ahead comparison, the hyperparameters are
+    searched once by the Auto model on the days before the first forecast,
+    then NeuralForecast.cross_validation re-estimates the model with the best
+    configuration every `refit_every` days. neuralforecast trains on all the
+    values before each re-estimation (the window grows by one day per
+    forecast), starting from `context` days.
     """
 
     supported_targets = frozenset({"variance"})
     batch_one_step = False
+
+    def _refit_forecasts(
+        self, df: pd.DataFrame, n_windows: int, input_size: int
+    ) -> np.ndarray:
+        search = NeuralForecast(
+            models=[self.base.auto_model(h=1, loss=MAE())], freq="D"
+        )
+        search.fit(df=df.iloc[:-n_windows])
+        auto = search.models[0]  # the fitted copy kept by NeuralForecast
+        model = auto.cls_model(**best_config(auto))
+        cv = NeuralForecast(models=[model], freq="D").cross_validation(
+            df=df, n_windows=n_windows, step_size=1, refit=self.refit_every
+        )
+        return cv.sort_values("ds")[str(model)].to_numpy()
+
+
+class AutoNHITSVol(AutoNeuralVol):
+    """AutoNHITS on log(r**2), for the variance target (see AutoNeuralVol)."""
+
+    supported_targets = frozenset({"variance"})
 
     def __init__(self, alias: str = "AutoNHITSVol", context: int = 1024, **kwargs):
         super().__init__(AutoNHITS(**kwargs), alias, context)
 
 
-class AutoNBEATSVol(LogVarianceForecaster):
-    """AutoNBEATS on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoNBEATSVol(AutoNeuralVol):
+    """AutoNBEATS on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
 
     def __init__(self, alias: str = "AutoNBEATSVol", context: int = 1024, **kwargs):
         super().__init__(AutoNBEATS(**kwargs), alias, context)
 
 
-class AutoTFTVol(LogVarianceForecaster):
-    """AutoTFT on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoTFTVol(AutoNeuralVol):
+    """AutoTFT on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
 
     def __init__(self, alias: str = "AutoTFTVol", context: int = 1024, **kwargs):
         super().__init__(AutoTFT(**kwargs), alias, context)
 
 
-class AutoDeepARVol(LogVarianceForecaster):
-    """AutoDeepAR on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoDeepARVol(AutoNeuralVol):
+    """AutoDeepAR on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
 
     def __init__(self, alias: str = "AutoDeepARVol", context: int = 1024, **kwargs):
         super().__init__(AutoDeepAR(**kwargs), alias, context)
 
 
-class AutoPatchTSTVol(LogVarianceForecaster):
-    """AutoPatchTST on log(r**2), for the variance target.
-
-    A global model: re-estimated day by day in the one-day-ahead comparison
-    (see `batch_one_step`), so it is slow on CPU.
-    """
+class AutoPatchTSTVol(AutoNeuralVol):
+    """AutoPatchTST on log(r**2), for the variance target (see AutoNeuralVol)."""
 
     supported_targets = frozenset({"variance"})
-    batch_one_step = False
 
     def __init__(self, alias: str = "AutoPatchTSTVol", context: int = 1024, **kwargs):
         super().__init__(AutoPatchTST(**kwargs), alias, context)

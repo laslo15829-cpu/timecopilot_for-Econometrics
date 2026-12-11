@@ -1,8 +1,18 @@
-"""Search settings of the variance models: an ARIMA order chosen once."""
+"""Search settings of the variance models: an ARIMA order chosen once, HAR
+features and squared-error loss for the ML models."""
 
 import numpy as np
+import optuna
 import pytest
+from mlforecast.lag_transforms import RollingMean
 
+from timecopilot.models.ml import (
+    AutoLGBMVol,
+    AutoMLVol,
+    AutoRandomForestVol,
+    AutoRidgeVol,
+    AutoXGBoostVol,
+)
 from timecopilot.models.stats import AutoARIMAVol
 
 
@@ -48,3 +58,36 @@ def test_arima_sees_no_later_day():
     later[-1] *= 10  # last day: used by no forecast
     again, _ = model.one_step_variance(later, n_test)
     np.testing.assert_allclose(again, out)
+
+
+def test_ml_features_are_har():
+    features = AutoMLVol.har_features(None)
+    assert features["lags"] == [1]
+    windows = [t.window_size for t in features["lag_transforms"][1]]
+    assert all(isinstance(t, RollingMean) for t in features["lag_transforms"][1])
+    assert windows == [5, 22]
+    assert "date_features" not in features
+    assert "target_transforms" not in features
+
+
+@pytest.mark.parametrize(
+    "cls, key, value",
+    [
+        (AutoLGBMVol, "objective", "l2"),
+        (AutoRandomForestVol, "criterion", "squared_error"),
+    ],
+)
+def test_ml_loss_is_squared_error(cls, key, value):
+    trial = optuna.create_study().ask()
+    assert cls().search_model().config(trial)[key] == value
+
+
+@pytest.mark.parametrize("cls", [AutoRidgeVol, AutoXGBoostVol])
+def test_ml_space_kept_without_loss_choice(cls):
+    assert cls.loss_params == {}
+    assert cls().search_model().config is cls.auto_model().config
+
+
+def test_ml_refit_runs():
+    out, _ = AutoRidgeVol(num_samples=2).one_step_variance(_returns(), 30)
+    assert np.isfinite(out).all() and (out > 0).all()

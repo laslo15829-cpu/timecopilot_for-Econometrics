@@ -99,6 +99,12 @@ class VolatilityForecaster(Forecaster):
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"variance"})
 
+    optional: ClassVar[bool] = False
+    """False: always compared, in full (arch, statsmodels and statistical
+    models: fast, and where the winners of daily volatility usually are).
+    True: compared only when the LLM names it, within the agent's time
+    budget (ML, neural and foundation models)."""
+
     def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
         """Return the `h` forecast variances of one series of returns `y`,
         and set `self._last_fit`."""
@@ -193,7 +199,13 @@ class VolatilityForecaster(Forecaster):
         return pd.concat(out, ignore_index=True)
 
 
-def log_squares(y: np.ndarray, offset: float = 1e-4) -> tuple[np.ndarray, float]:
+LOG_SQUARES_OFFSET: float = 1e-4
+"""Share of var(y) added to y**2 before the log (Fuller, 1996)."""
+
+
+def log_squares(
+    y: np.ndarray, offset: float = LOG_SQUARES_OFFSET
+) -> tuple[np.ndarray, float]:
     """log(y**2 + eps) and the shift c that maps it back to a variance.
 
     If y = sigma * z, then log(y**2) = log(sigma**2) + log(z**2). A model of
@@ -219,6 +231,7 @@ class LogVarianceForecaster(VolatilityForecaster):
     """
 
     supported_targets = frozenset({"variance"})
+    optional = True
 
     batch_one_step: ClassVar[bool] = True
     """True when the level model learns nothing across series (zero-shot
@@ -239,6 +252,14 @@ class LogVarianceForecaster(VolatilityForecaster):
     each test day becomes its own series, so they could not share real dates
     anyway. It starts at the Unix epoch, the zero of pandas timestamps: only
     the order of the values is used."""
+
+    refit_every: int = 20
+    """Global models only (`batch_one_step` False): days between two
+    re-estimations in the one-day-ahead comparison. The hyperparameters are
+    searched once, on the days before the first forecast, then frozen. The
+    model is re-estimated with them every `refit_every` days and forecasts
+    one day ahead in between (`cross_validation(refit=refit_every)` of
+    mlforecast and neuralforecast). An instance can set its own value."""
 
     def __init__(self, base: Forecaster, alias: str, context: int = 1024):
         """
@@ -302,15 +323,37 @@ class LogVarianceForecaster(VolatilityForecaster):
         self._last_fit = self._fit(c)
         return np.exp(pred + c)
 
+    def _refit_forecasts(
+        self, df: pd.DataFrame, n_windows: int, input_size: int
+    ) -> np.ndarray:
+        """One-day-ahead forecasts of the last `n_windows` values of the one
+        series in `df`, for a global model: one hyperparameter search on the
+        values before them, then a re-estimation every `refit_every` days on
+        at most `input_size` values. Implemented by each family of global
+        models."""
+        raise NotImplementedError
+
+    def _refit_predict(self, y: np.ndarray, n_days: int, span: int) -> np.ndarray:
+        """`_refit_forecasts` on log(y**2), for the last `n_days` days of y.
+
+        One series: the offset of log_squares uses only the days before the
+        first forecast, so no forecast sees a later value.
+        """
+        first = len(y) - n_days
+        z = np.log(y**2 + LOG_SQUARES_OFFSET * np.var(y[:first]))
+        size = min(span, self.context)
+        df = self._frame([("s", z[first - size :])])
+        return self._refit_forecasts(df, n_days, size)
+
     def one_step_variance(
         self, y: np.ndarray, n_test: int
     ) -> tuple[np.ndarray, list[VolatilityFit]]:
-        """Same rolling scheme as the base class, in one call when
-        `batch_one_step`: each day is a separate series made of the window
-        just before it, so the level model sees no future value. The forecasts
-        of the calibration days before each test day come from the same call."""
-        if not self.batch_one_step:
-            return super().one_step_variance(y, n_test)
+        """Same rolling scheme as the base class. When `batch_one_step`, in
+        one call: each day is a separate series made of the window just before
+        it, so the level model sees no future value. Otherwise (global
+        models), one hyperparameter search, then a re-estimation every
+        `refit_every` days (see `_refit_forecasts`). The forecasts of the
+        calibration days before each test day come from the same call."""
         y = np.asarray(y, dtype=float)
         window = len(y) - n_test
         m = (
@@ -323,8 +366,11 @@ class LogVarianceForecaster(VolatilityForecaster):
         out = np.full(n_test, np.nan)
         fits = [VolatilityFit() for _ in range(n_test)]
         try:
-            series = [log_squares(y[j - span : j])[0] for j in days]
-            pred = self._predict(series, 1)[:, 0]
+            if self.batch_one_step:
+                series = [log_squares(y[j - span : j])[0] for j in days]
+                pred = self._predict(series, 1)[:, 0]
+            else:
+                pred = self._refit_predict(y, len(days), span)
             for i in range(n_test):
                 j = window + i  # the day forecast, at position m + i in pred
                 if m:

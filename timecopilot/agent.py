@@ -1215,6 +1215,7 @@ class TimeCopilot:
                 models = [*models, spec.baseline]  # the baseline is always measured
             callable_models = self._pick_models(ctx.deps.target, models)
             self.eval_df, self.cv_df, note = spec.compare(ctx.deps, callable_models)
+            self.compare_note = note
             # models skipped by the time budget have no column
             models = [m for m in models if m in self.eval_df.columns]
             self.eval_forecasters = models
@@ -1317,6 +1318,7 @@ class TimeCopilot:
         "anomalies_df",
         "fits",
         "cv_df",
+        "compare_note",
         "eval_forecasters",
     )
 

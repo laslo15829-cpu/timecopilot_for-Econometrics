@@ -205,9 +205,47 @@ def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
     return fcst_df, None, ""
 
 
+def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
+    """Values outside the model's own prediction interval at `level`, over
+    rolling windows of one season after the first two seasons of each series:
+    each interval is forecast without the values it judges. An Auto model
+    chooses its specification once, on those first seasons."""
+    h = dataset.seasonality
+    first_fit = 2 * h
+    lo, hi = f"{model.alias}-lo-{level}", f"{model.alias}-hi-{level}"
+    parts = []
+    for _, series in dataset.df.groupby("unique_id", sort=False):
+        windows = max((len(series) - first_fit) // h, 1)
+        y = series["y"].to_numpy(dtype=float)[: len(series) - windows * h]
+        fitted = model.fixed_specification(y, dataset.freq)
+        parts.append(
+            fitted.cross_validation(
+                df=series[["unique_id", "ds", "y"]],
+                h=h,
+                freq=dataset.freq,
+                n_windows=windows,
+                level=[level],
+            )
+        )
+    cv = pd.concat(parts, ignore_index=True)
+    cv[f"{model.alias}-anomaly"] = (cv["y"] < cv[lo]) | (cv["y"] > cv[hi])
+    return cv[
+        [
+            "unique_id",
+            "ds",
+            "cutoff",
+            "y",
+            model.alias,
+            lo,
+            hi,
+            f"{model.alias}-anomaly",
+        ]
+    ]
+
+
 def detect(dataset, model, level: int) -> tuple[pd.DataFrame, str]:
-    """Points outside the model's prediction interval at `level`."""
-    anomalies_df = model.detect_anomalies(df=dataset.df, freq=dataset.freq, level=level)
+    """Points outside the model's out-of-sample interval at `level`."""
+    anomalies_df = _out_of_sample_anomalies(dataset, model, level)
     alias = model.alias
     anomaly_count = anomalies_df[f"{alias}-anomaly"].sum()
     total_points = len(anomalies_df)
@@ -239,12 +277,25 @@ def factual_text(result) -> dict[str, str]:
         scores = result.eval_df.drop(columns="metric").iloc[0].sort_values()
         model = result.output.selected_model
         values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
-        out["model_comparison"] = (
-            f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}."
+        out["model_comparison"] = "\n".join(
+            filter(
+                None,
+                [
+                    f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}.",
+                    getattr(result, "compare_note", None),
+                ],
+            )
         )
-        out["reason_for_selection"] = (
-            f"{model} has a {METRIC} of {scores[model]:.4f}, against "
-            f"{scores[BASELINE]:.4f} for the {BASELINE} baseline."
+        out["reason_for_selection"] = " ".join(
+            filter(
+                None,
+                [
+                    f"{model} has a {METRIC} of {scores[model]:.4f}, against "
+                    f"{scores[BASELINE]:.4f} for the {BASELINE} baseline.",
+                    after_choice(getattr(result, "cv_df", None), model),
+                    WINNER_CURSE,
+                ],
+            )
         )
     if result.anomalies_df is not None:
         n = len(result.anomalies_df)

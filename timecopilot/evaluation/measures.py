@@ -52,6 +52,17 @@ def mcs_summary(cv_df, models, size: float = 0.10, losses=None) -> str:
     from arch.bootstrap import MCS
 
     losses = qlike_losses(cv_df, models) if losses is None else losses
+    # A model with a non-finite loss (a zero or missing variance forecast) has
+    # no mean loss to compare: it is named and left out of the set.
+    broken = [m for m in models if not np.isfinite(losses[m]).all()]
+    models = [m for m in models if m not in broken]
+    note = (
+        f" Left out of the MCS (non-finite losses): {', '.join(broken)}."
+        if broken
+        else ""
+    )
+    if not models:
+        return "Model Confidence Set: no model with finite losses." + note
     # Models with identical forecasts (AutoGARCH choosing the GARCH(1,1)) have a
     # zero loss difference, which MCS cannot handle: test one of each group.
     same = {
@@ -69,7 +80,7 @@ def mcs_summary(cv_df, models, size: float = 0.10, losses=None) -> str:
     text = ", ".join(f"{m} p={p:.3f}" for m, p in sorted(pvalues.items()))
     return (
         f"Model Confidence Set at {1 - size:.0%}: {', '.join(included)}. "
-        f"MCS p-values: {text}"
+        f"MCS p-values: {text}" + note
     )
 
 

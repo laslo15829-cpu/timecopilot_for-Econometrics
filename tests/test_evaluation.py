@@ -373,3 +373,19 @@ def test_describe_fits_writes_standard_errors():
     text = describe_fits({"s": fit})
     assert "alpha[1]=0.0849 (s.e. 0.0121, p=0.000)" in text
     assert "no standard errors" not in text
+
+
+def test_mcs_names_and_leaves_out_models_with_non_finite_losses():
+    import numpy as np
+    import pandas as pd
+
+    from timecopilot.evaluation.measures import mcs_summary
+
+    rng = np.random.default_rng(0)
+    losses = pd.DataFrame(
+        {"A": rng.random(100) + 1, "B": rng.random(100) + 1.5, "C": rng.random(100)}
+    )
+    losses.loc[3, "C"] = np.nan
+    text = mcs_summary(None, ["A", "B", "C"], losses=losses)
+    assert "Left out of the MCS (non-finite losses): C." in text
+    assert "C p=" not in text

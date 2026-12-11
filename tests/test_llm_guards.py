@@ -187,3 +187,80 @@ def test_target_note_opens_the_report(monkeypatch):
     tc = TimeCopilot(llm=FunctionModel(llm))
     result = tc.analyze(df=variance._returns(), h=5, freq="D", target="variance")
     assert result.report.startswith(f"> {note}\n\n")
+
+
+# --- Econometric output: coefficients, Granger, multivariate -----------------
+
+
+def _econometric_run(analysis: str):
+    """A run with a regressor and two series, where the LLM writes
+    `analysis` as its forecast analysis (no retry: an unsupported sentence is
+    dropped)."""
+    import numpy as np
+    import pandas as pd
+    from pydantic_ai.models.function import FunctionModel
+
+    from timecopilot.models.econometrics import SARIMAX, VAR
+
+    rng = np.random.default_rng(2)
+    n = 96
+    dates = pd.date_range("2000-01-01", periods=n, freq="MS")
+    x = rng.normal(size=n)
+    df = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "unique_id": uid,
+                    "ds": dates,
+                    "y": 10 + 3 * x + rng.normal(size=n).cumsum() * 0.3,
+                    "x": x,
+                }
+            )
+            for uid in ("a", "b")
+        ],
+        ignore_index=True,
+    )
+    script = [
+        ("tsfeatures_tool", {"features": mean.FEATURES}),
+        ("cross_validation_tool", {"models": ["SeasonalNaive", "SARIMAX", "VAR"]}),
+        ("forecast_tool", {"model": "SARIMAX"}),
+        ("detect_anomalies_tool", {"model": "SARIMAX", "level": 95}),
+    ]
+    output = {
+        **mean.FINAL_OUTPUT,
+        "selected_model": "SARIMAX",
+        "forecast_analysis": analysis,
+    }
+    saved = list(mean.SCRIPT)
+    mean.SCRIPT[:] = script
+    try:
+        sarimax = SARIMAX()
+        tc = TimeCopilot(
+            llm=FunctionModel(mean.ScriptedLLM([output]).__call__),
+            forecasters=[SeasonalNaive(), sarimax, VAR()],
+            retries=1,
+        )
+        result = tc.analyze(df=df, h=6, freq="MS", seasonality=12)
+    finally:
+        mean.SCRIPT[:] = saved
+    return sarimax, result
+
+
+def test_coefficients_written_by_the_code_can_be_quoted():
+    sarimax, _ = _econometric_run("Placeholder.")
+    beta = sarimax.fits_["a"].params["x1"]
+    _, result = _econometric_run(f"The effect of x on a is {beta:.4g}.")
+    assert f"{beta:.4g}" in result.output.forecast_analysis
+
+
+@pytest.mark.parametrize(
+    "invented",
+    [
+        "The effect of x on a is 4.271.",  # a coefficient
+        "x Granger-causes y with p=0.0371.",  # a test result
+        "The standard error of x is 0.0583.",  # an inference figure
+    ],
+)
+def test_invented_econometric_figures_are_dropped(invented):
+    _, result = _econometric_run(f"Kept. {invented}")
+    assert result.output.forecast_analysis == "Kept."

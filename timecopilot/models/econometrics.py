@@ -236,3 +236,360 @@ class UnobservedComponentsX(EconometricForecaster):
         from statsmodels.tsa.statespace.structural import UnobservedComponents
 
         return UnobservedComponents(y, exog=X, **self.specification).fit(disp=False)
+
+
+# --- Multivariate models ----------------------------------------------------
+
+
+@dataclass
+class MultivariateFit:
+    """What a multivariate model estimated on the series of a panel jointly."""
+
+    specification: dict = field(default_factory=dict)
+    """The chosen orders, lags or cointegration rank."""
+    params: dict[str, float] = field(default_factory=dict)
+    """Coefficients, named "equation: parameter"."""
+    std_errors: dict[str, float] = field(default_factory=dict)
+    pvalues: dict[str, float] = field(default_factory=dict)
+    whiteness_pvalue: float = float("nan")
+    """Portmanteau test of the residuals (no autocorrelation left in any
+    equation), statsmodels test_whiteness or Ljung-Box per equation for the
+    state-space models (smallest p-value)."""
+    tests: dict[str, str] = field(default_factory=dict)
+    """Other tests of the model, as written (stability, Johansen)."""
+
+
+def _wide(
+    df: pd.DataFrame, cols: list[str]
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """The series of a panel side by side (one column per unique_id), and its
+    exogenous columns side by side (one column per variable when every series
+    has the same values, one per variable and series otherwise)."""
+    ds = df.groupby("unique_id")["ds"].apply(lambda s: tuple(s))
+    if len(ds) < 2 or ds.nunique() != 1:
+        raise ValueError(
+            "A multivariate model needs at least two series observed on the same dates."
+        )
+    Y = df.pivot(index="ds", columns="unique_id", values="y")
+    Y.columns = [str(c) for c in Y.columns]
+    if not cols:
+        return Y, None
+    X = {}
+    for c in cols:
+        per = df.pivot(index="ds", columns="unique_id", values=c)
+        if all(np.allclose(per.iloc[:, 0], per[k]) for k in per.columns):
+            X[c] = per.iloc[:, 0]
+        else:
+            for k in per.columns:
+                X[f"{c}[{k}]"] = per[k]
+    return Y, pd.DataFrame(X)
+
+
+def _future_wide(X_df: pd.DataFrame, cols: list[str], X: pd.DataFrame) -> np.ndarray:
+    """The future exogenous values in the layout of `_wide`."""
+    out = {}
+    for name in X.columns:
+        if name in cols:
+            out[name] = X_df.groupby("ds", sort=True)[name].first()
+        else:
+            c, k = name[:-1].split("[", 1)
+            out[name] = X_df[X_df["unique_id"].astype(str) == k].set_index("ds")[c]
+    return pd.DataFrame(out).sort_index().to_numpy(dtype=float)
+
+
+def _flatten(table: pd.DataFrame) -> dict[str, float]:
+    """A statsmodels table of coefficients (rows: parameters, columns:
+    equations) as {"equation: parameter": value}."""
+    return {
+        f"{eq}: {name}": float(table.loc[name, eq])
+        for eq in table.columns
+        for name in table.index
+    }
+
+
+class MultivariateForecaster(Forecaster):
+    """Base of the models that forecast the series of a panel jointly
+    (`multivariate`): the series side by side, the exogenous columns, the
+    intervals and the fit. Subclasses implement `_choose(Y, X)` and
+    `_fit(Y, X)` (Y, X: DataFrames, one column per series or regressor), and
+    `_predict(res, h, X_future)` -> mean and standard error, (h, k) each."""
+
+    supported_targets = frozenset({"mean"})
+    selects_specification = True
+    multivariate = True
+
+    def supports_native_futr_exog(self) -> bool:
+        return True
+
+    def _choose(self, Y: pd.DataFrame, X: pd.DataFrame | None) -> dict:
+        raise NotImplementedError
+
+    def _fit(self, Y: pd.DataFrame, X: pd.DataFrame | None):
+        raise NotImplementedError
+
+    def _predict(self, res, h: int, X_future: np.ndarray | None):
+        raise NotImplementedError
+
+    def _describe(self, res, Y: pd.DataFrame) -> MultivariateFit:
+        raise NotImplementedError
+
+    def fixed_specification(
+        self, y: pd.DataFrame, freq: str, X: pd.DataFrame | None = None
+    ) -> "MultivariateForecaster":
+        """The specification chosen once on the series side by side (`y`:
+        one column per series)."""
+        fixed = copy.copy(self)
+        fixed.specification = fixed._choose(y, X)
+        fixed.selects_specification = False
+        return fixed
+
+    def joint_history(
+        self, df: pd.DataFrame
+    ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+        """The series of `df` and its exogenous columns side by side."""
+        cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
+        return _wide(df, cols)
+
+    def forecast(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        level: list[int | float] | None = None,
+        quantiles: list[float] | None = None,
+        X_df: pd.DataFrame | None = None,
+        futr_exog_list: list[str] | None = None,
+    ) -> pd.DataFrame:
+        freq = self._maybe_infer_freq(df, freq)
+        offset = pd.tseries.frequencies.to_offset(freq)
+        keys = ["unique_id", "ds"]
+        cols = []
+        if X_df is not None:
+            cols = futr_exog_list or [c for c in X_df.columns if c not in keys]
+        Y, X = _wide(df[[*keys, "y", *cols]], cols)
+        X_future = _future_wide(X_df, cols, X) if X is not None else None
+        model = self
+        if getattr(self, "specification", None) is None:
+            model = self.fixed_specification(Y, freq, X)
+        res = model._fit(Y, X)
+        mean, se = model._predict(res, h, X_future)
+        fit = model._describe(res, Y)
+        fit.specification = model.specification
+        self.fits_ = {", ".join(Y.columns): fit}
+        dates = pd.date_range(Y.index[-1], periods=h + 1, freq=offset)[1:]
+        qc = QuantileConverter(level=level, quantiles=quantiles)
+        out = []
+        uid_type = type(df["unique_id"].iloc[0])
+        for j, uid in enumerate(Y.columns):
+            frame = pd.DataFrame(
+                {"unique_id": uid_type(uid), "ds": dates, self.alias: mean[:, j]}
+            )
+            for lv in qc.level or []:
+                z = stats.norm.ppf(0.5 + lv / 200)
+                frame[f"{self.alias}-lo-{lv}"] = mean[:, j] - z * se[:, j]
+                frame[f"{self.alias}-hi-{lv}"] = mean[:, j] + z * se[:, j]
+            out.append(frame)
+        fcst_df = pd.concat(out, ignore_index=True)
+        return qc.maybe_convert_level_to_quantiles(df=fcst_df, models=[self.alias])
+
+    def inference_text(self) -> str:
+        """Specification, coefficients with standard errors and p-values, and
+        the tests of the residuals (from `fits_`)."""
+        lines = []
+        for uids, fit in getattr(self, "fits_", {}).items():
+            coefs = ", ".join(
+                f"{k}={v:.4g} (s.e. {fit.std_errors[k]:.3g}, p={fit.pvalues[k]:.3f})"
+                for k, v in fit.params.items()
+            )
+            tests = "; ".join(f"{k}: {v}" for k, v in fit.tests.items())
+            lines.append(
+                f"{uids} (jointly): {self.alias} {fit.specification}; {coefs}; "
+                f"residual whiteness p={fit.whiteness_pvalue:.3f}"
+                + (f"; {tests}" if tests else "")
+            )
+        return "\n".join(lines)
+
+
+def _var_lags(Y: pd.DataFrame, X: pd.DataFrame | None) -> int:
+    """VAR lag order chosen by AIC up to Schwert's maximum lag (at least 1)."""
+    from statsmodels.tsa.api import VAR as _VAR
+
+    order = _VAR(Y, exog=X).select_order(maxlags=schwert_lags(len(Y)))
+    return max(int(order.aic), 1)
+
+
+class VAR(MultivariateForecaster):
+    """Vector autoregression in levels (statsmodels VAR), with the exogenous
+    columns as regressors (VARX). The lag order is chosen once by AIC up to
+    Schwert's maximum lag. In levels, the VAR forecasts consistently with or
+    without unit roots (Sims, Stock and Watson, 1990); VECM models the
+    cointegration explicitly."""
+
+    def __init__(self, alias: str = "VAR"):
+        self.alias = alias
+        self.specification = None
+
+    def _choose(self, Y, X):
+        return {"lags": _var_lags(Y, X)}
+
+    def _fit(self, Y, X):
+        from statsmodels.tsa.api import VAR as _VAR
+
+        return _VAR(Y, exog=X).fit(self.specification["lags"], trend="c")
+
+    def _predict(self, res, h, X_future):
+        p = res.k_ar
+        mean = res.forecast(res.endog[-p:], h, exog_future=X_future)
+        cov = res.forecast_cov(h)
+        return mean, np.sqrt(np.diagonal(cov, axis1=1, axis2=2))
+
+    def _describe(self, res, Y):
+        white = res.test_whiteness(nlags=max(schwert_lags(len(Y)), res.k_ar + 1))
+        return MultivariateFit(
+            params=_flatten(res.params),
+            std_errors=_flatten(res.bse),
+            pvalues=_flatten(res.pvalues),
+            whiteness_pvalue=float(white.pvalue),
+            tests={"stable": "yes" if res.is_stable() else "no (explosive roots)"},
+        )
+
+
+class VECM(MultivariateForecaster):
+    """Vector error correction model (statsmodels VECM): the lag order of the
+    differences chosen once by AIC, then the cointegration rank by Johansen's
+    trace test at 5% (constant in the data, det_order=0). Rank 0 is a VAR in
+    differences; full rank, a stationary VAR."""
+
+    def __init__(self, alias: str = "VECM"):
+        self.alias = alias
+        self.specification = None
+
+    def _choose(self, Y, X):
+        from statsmodels.tsa.vector_ar.vecm import select_coint_rank, select_order
+
+        maxlags = schwert_lags(len(Y))
+        k_ar_diff = int(select_order(Y, maxlags, deterministic="co", exog=X).aic)
+        rank = select_coint_rank(Y, 0, k_ar_diff, method="trace", signif=0.05)
+        return {"k_ar_diff": k_ar_diff, "coint_rank": int(rank.rank)}
+
+    def _fit(self, Y, X):
+        from statsmodels.tsa.vector_ar.vecm import VECM as _VECM
+
+        return _VECM(Y, exog=X, deterministic="co", **self.specification).fit()
+
+    def _predict(self, res, h, X_future):
+        mean, lo, hi = res.predict(h, alpha=0.05, exog_fc=X_future)
+        return mean, (hi - lo) / (2 * stats.norm.ppf(0.975))
+
+    def _describe(self, res, Y):
+        from statsmodels.tsa.vector_ar.vecm import select_coint_rank
+
+        names = list(Y.columns)
+        params, se, pv = {}, {}, {}
+        blocks = [("alpha", res.alpha, res.stderr_alpha, res.pvalues_alpha)]
+        if self.specification["k_ar_diff"]:
+            blocks.append(("gamma", res.gamma, res.stderr_gamma, res.pvalues_gamma))
+        for label, value, err, p in blocks:
+            for i, eq in enumerate(names):
+                for j in range(value.shape[1]):
+                    key = f"{eq}: {label}[{j}]"
+                    params[key], se[key], pv[key] = (
+                        float(value[i, j]),
+                        float(err[i, j]),
+                        float(p[i, j]),
+                    )
+        johansen = select_coint_rank(
+            Y, 0, self.specification["k_ar_diff"], method="trace", signif=0.05
+        )
+        trace = ", ".join(
+            f"r<={r}: {stat:.2f} (5% c.v. {cv:.2f})"
+            for r, (stat, cv) in enumerate(
+                zip(johansen.test_stats, johansen.crit_vals, strict=True)
+            )
+        )
+        white = res.test_whiteness(
+            nlags=max(schwert_lags(len(Y)), self.specification["k_ar_diff"] + 2)
+        )
+        return MultivariateFit(
+            params=params,
+            std_errors=se,
+            pvalues=pv,
+            whiteness_pvalue=float(white.pvalue),
+            tests={"Johansen trace": trace},
+        )
+
+
+class _StateSpaceMultivariate(MultivariateForecaster):
+    """Common part of the statsmodels state-space models of a panel: the
+    forecast and its standard errors, the coefficients, and the smallest
+    Ljung-Box p-value of the residuals of the equations."""
+
+    def _predict(self, res, h, X_future):
+        pred = res.get_forecast(h, exog=X_future)
+        return np.asarray(pred.predicted_mean), np.asarray(pred.se_mean)
+
+    def _describe(self, res, Y):
+        from statsmodels.stats.diagnostic import acorr_ljungbox
+
+        names = list(res.model.param_names)
+        resid = np.asarray(res.resid)
+        lags = [schwert_lags(len(Y))]
+        white = min(
+            float(acorr_ljungbox(resid[:, j], lags=lags)["lb_pvalue"].iloc[0])
+            for j in range(resid.shape[1])
+        )
+        return MultivariateFit(
+            params=dict(zip(names, map(float, res.params), strict=True)),
+            std_errors=dict(zip(names, map(float, res.bse), strict=True)),
+            pvalues=dict(zip(names, map(float, res.pvalues), strict=True)),
+            whiteness_pvalue=white,
+        )
+
+
+class VARMA(_StateSpaceMultivariate):
+    """Vector ARMA(p, 1) by maximum likelihood (statsmodels VARMAX), with the
+    exogenous columns as regressors. p is the VAR lag order chosen once by
+    AIC. VARMA models are not identified in general and their likelihood is
+    slow to maximize (seconds per fit): not compared by default."""
+
+    def __init__(self, alias: str = "VARMA"):
+        self.alias = alias
+        self.specification = None
+
+    def _choose(self, Y, X):
+        return {"order": (_var_lags(Y, X), 1)}
+
+    def _fit(self, Y, X):
+        from statsmodels.tsa.statespace.varmax import VARMAX
+
+        return VARMAX(Y, exog=X, trend="c", **self.specification).fit(
+            disp=False, maxiter=200
+        )
+
+
+class DynamicFactor(_StateSpaceMultivariate):
+    """Dynamic factor model (statsmodels DynamicFactor): one common factor
+    following an AR(1), on the series standardized with the mean and
+    standard deviation of the data it is fit on (as statsmodels advises);
+    forecasts and standard errors are put back on the scale of the series.
+    The specification is set; there is nothing to choose."""
+
+    def __init__(self, alias: str = "DynamicFactor"):
+        self.alias = alias
+        self.specification = None
+
+    def _choose(self, Y, X):
+        return {"k_factors": 1, "factor_order": 1}
+
+    def _fit(self, Y, X):
+        from statsmodels.tsa.statespace.dynamic_factor import (
+            DynamicFactor as _DynamicFactor,
+        )
+
+        self._center, self._scale = Y.mean().to_numpy(), Y.std().to_numpy()
+        Z = (Y - self._center) / self._scale
+        return _DynamicFactor(Z, exog=X, **self.specification).fit(disp=False)
+
+    def _predict(self, res, h, X_future):
+        mean, se = super()._predict(res, h, X_future)
+        return self._center + self._scale * mean, self._scale * se

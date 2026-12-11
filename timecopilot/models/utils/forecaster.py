@@ -74,7 +74,7 @@ class VolatilityFit:
     """What a variance model estimated on one series.
 
     This is the whole contract between the variance models and the evaluation
-    layer: the evaluation reads these three fields and nothing else.
+    layer: the evaluation reads these fields and nothing else.
     """
 
     params: dict[str, float] = field(default_factory=dict)
@@ -83,6 +83,11 @@ class VolatilityFit:
     """Innovation law: "normal", "t", "skewt" or "ged"."""
     persistence: float = float("nan")
     """How long a variance shock lasts (nan when there is no simple formula)."""
+    std_errors: dict[str, float] = field(default_factory=dict)
+    """Standard error of each estimated parameter (empty when the model gives
+    none: parameters set rather than estimated, or no likelihood)."""
+    pvalues: dict[str, float] = field(default_factory=dict)
+    """Two-sided p-value of each estimated parameter (same keys)."""
 
 
 class VolatilityForecaster(Forecaster):

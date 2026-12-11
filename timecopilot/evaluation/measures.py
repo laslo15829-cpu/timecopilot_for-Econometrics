@@ -147,14 +147,27 @@ def half_life(p: float) -> float:
     return float(np.log(0.5) / np.log(p)) if 0 < p < 1 else float("inf")
 
 
+def _describe_param(fit, name: str) -> str:
+    """name=value, with its standard error and p-value when the model has them."""
+    text = f"{name}={fit.params[name]:.4f}"
+    if name in fit.std_errors:
+        text += f" (s.e. {fit.std_errors[name]:.4f}, p={fit.pvalues[name]:.3f})"
+    return text
+
+
 def describe_fits(fits_by_id: dict) -> str:
-    """One line per series: parameters, persistence and half-life."""
+    """One line per series: parameters (with standard errors and p-values when
+    estimated by likelihood), persistence and half-life."""
     lines = []
     for uid, fit in fits_by_id.items():
         if not fit.params:
             lines.append(f"{uid}: fallback to the sample variance (no fit)")
             continue
-        values = ", ".join(f"{k}={v:.4f}" for k, v in fit.params.items())
+        values = ", ".join(_describe_param(fit, k) for k in fit.params)
+        if not fit.std_errors:
+            values += (
+                " (no standard errors: parameters set or not estimated by likelihood)"
+            )
         if np.isfinite(fit.persistence):
             tail = (
                 f"persistence={fit.persistence:.4f}; "

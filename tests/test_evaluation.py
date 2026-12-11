@@ -7,6 +7,7 @@ from timecopilot.evaluation import target_from_text
 from timecopilot.evaluation.measures import (
     add_risk_columns,
     christoffersen,
+    describe_fits,
     dm_summary,
     half_life,
     looks_like_prices,
@@ -15,7 +16,7 @@ from timecopilot.evaluation.measures import (
     variance_diagnostics,
 )
 from timecopilot.evaluation.variance import check_input, factual_text
-from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
+from timecopilot.models.stats import EWMA, GARCH, AutoGARCH, StochVol
 from timecopilot.models.utils.forecaster import VolatilityFit
 from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
 
@@ -263,3 +264,57 @@ def test_history_leaves_out_the_evaluation_days():
     variance, mean = _dataset(800), _dataset(800, "mean")
     assert len(TARGETS["variance"].history(variance)) == 300  # 800 - 250 - 250
     assert len(TARGETS["mean"].history(mean)) == 795  # 800 - h
+
+
+def _returns_df(n=1500):
+    return pd.DataFrame(
+        {
+            "unique_id": "s",
+            "ds": pd.bdate_range("2024-01-01", periods=n),
+            "y": _returns(n),
+        }
+    )
+
+
+def test_garch_inference_matches_arch():
+    from arch import arch_model
+
+    df = _returns_df()
+    g = GARCH()
+    g.forecast(df, h=1, freq="B")
+    fit = g.fits_["s"]
+    res = arch_model(df["y"].to_numpy(), mean="Zero", dist="t", rescale=False).fit(
+        disp="off"
+    )
+    assert set(fit.std_errors) == set(fit.params) == set(fit.pvalues)
+    for name in fit.params:
+        assert np.isclose(fit.std_errors[name], res.std_err[name], rtol=1e-4)
+        assert np.isclose(fit.pvalues[name], res.pvalues[name], rtol=1e-3, atol=1e-6)
+
+
+def test_stochvol_inference_comes_from_statsmodels():
+    df = _returns_df(600)
+    sv = StochVol()
+    sv.forecast(df, h=1, freq="B")
+    fit = sv.fits_["s"]
+    assert set(fit.std_errors) == set(fit.params) == set(fit.pvalues)
+    assert all(v > 0 for v in fit.std_errors.values())
+
+
+def test_set_parameters_have_no_inference():
+    df = _returns_df(600)
+    e = EWMA()
+    e.forecast(df, h=1, freq="B")
+    assert e.fits_["s"].std_errors == {} and e.fits_["s"].pvalues == {}
+    assert "no standard errors" in describe_fits(e.fits_)
+
+
+def test_describe_fits_writes_standard_errors():
+    fit = VolatilityFit(
+        params={"alpha[1]": 0.0849},
+        std_errors={"alpha[1]": 0.0121},
+        pvalues={"alpha[1]": 2.3e-12},
+    )
+    text = describe_fits({"s": fit})
+    assert "alpha[1]=0.0849 (s.e. 0.0121, p=0.000)" in text
+    assert "no standard errors" not in text

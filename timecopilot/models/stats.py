@@ -830,6 +830,15 @@ def _persistence(vol: str, power: float, params: dict) -> float:
     return total("alpha") + total("beta") + total("gamma") / 2
 
 
+def _inference(res) -> dict:
+    """Standard errors and p-values of an arch result, as VolatilityFit fields.
+    arch's default covariance is the robust one (Bollerslev-Wooldridge)."""
+    return {
+        "std_errors": {k: float(v) for k, v in res.std_err.items()},
+        "pvalues": {k: float(v) for k, v in res.pvalues.items()},
+    }
+
+
 def _arch_fit(res, spec: dict) -> VolatilityFit:
     """The VolatilityFit of an estimated arch model."""
     params = {k: float(v) for k, v in res.params.items()}
@@ -837,6 +846,7 @@ def _arch_fit(res, spec: dict) -> VolatilityFit:
         params=params,
         dist=spec["dist"],
         persistence=_persistence(spec["vol"], spec["power"], params),
+        **_inference(res),
     )
 
 
@@ -1034,7 +1044,10 @@ class ArchVolatility(VolatilityForecaster):
             raise RuntimeError(f"{self.alias} estimation did not converge")
         params = {k: float(v) for k, v in res.params.items()} or self._fixed_params()
         self._last_fit = VolatilityFit(
-            params=params, dist=self.dist, persistence=self._persistence(params)
+            params=params,
+            dist=self.dist,
+            persistence=self._persistence(params),
+            **(_inference(res) if len(res.params) else {}),
         )
         return res.forecast(horizon=h, reindex=False).variance.to_numpy()[-1]
 
@@ -1284,7 +1297,11 @@ class StochVol(VolatilityForecaster):
         names = list(model.param_names)
         params = {k: float(v) for k, v in zip(names, res.params, strict=True)}
         self._last_fit = VolatilityFit(
-            params=params, dist="normal", persistence=params["ar.L1"]
+            params=params,
+            dist="normal",
+            persistence=params["ar.L1"],
+            std_errors=dict(zip(names, map(float, res.bse), strict=True)),
+            pvalues=dict(zip(names, map(float, res.pvalues), strict=True)),
         )
         # E[sigma**2] = exp(mean + var / 2) for a normal log(sigma**2), with
         # var the forecast variance of the state (without the noise log(eps**2)).

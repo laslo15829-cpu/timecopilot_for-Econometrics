@@ -38,10 +38,21 @@ class Forecaster(_Forecaster):
     """True for the Auto models, which choose a specification (ARIMA order,
     ETS components...) before estimating it: see `fixed_specification`."""
 
+    exogenous: ClassVar[bool] = False
+    """True for the models that take exogenous regressors (the columns of `df`
+    other than unique_id, ds and y, with their future values in `X_df`). Read
+    through `supports_native_futr_exog`; a model whose support depends on its
+    settings (the checkpoint of a foundation model) overrides that method
+    instead."""
+
     multivariate: ClassVar[bool] = False
     """True for the models that forecast the series of a panel jointly (VAR,
     VECM...): they need at least two series observed on the same dates, and
     choose their specification once on all of them."""
+
+    def supports_native_futr_exog(self) -> bool:
+        """Whether the model takes exogenous regressors: the `exogenous` tag."""
+        return self.exogenous
 
     def inference_text(self) -> str:
         """The estimated coefficients with their standard errors and p-values,

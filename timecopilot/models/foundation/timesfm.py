@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class TimesFM(_TimesFM, Forecaster):
     supported_targets = frozenset({"mean"})
+    exogenous = True
 
 
 class TimesFMVol(LogVarianceForecaster):

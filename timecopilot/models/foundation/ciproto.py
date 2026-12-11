@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class CIProto(_CIProto, Forecaster):
     supported_targets = frozenset({"mean"})
+    exogenous = True
 
 
 class CIProtoVol(LogVarianceForecaster):

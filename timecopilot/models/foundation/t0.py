@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class T0(_T0, Forecaster):
     supported_targets = frozenset({"mean"})
+    exogenous = True
 
 
 class T0Vol(LogVarianceForecaster):

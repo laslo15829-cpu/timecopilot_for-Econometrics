@@ -49,8 +49,7 @@ class EconometricForecaster(Forecaster):
     supported_targets = frozenset({"mean"})
     selects_specification = True
 
-    def supports_native_futr_exog(self) -> bool:
-        return True
+    exogenous = True
 
     def _choose(self, y: np.ndarray, X: np.ndarray | None) -> dict:
         raise NotImplementedError
@@ -318,8 +317,7 @@ class MultivariateForecaster(Forecaster):
     selects_specification = True
     multivariate = True
 
-    def supports_native_futr_exog(self) -> bool:
-        return True
+    exogenous = True
 
     def _choose(self, Y: pd.DataFrame, X: pd.DataFrame | None) -> dict:
         raise NotImplementedError

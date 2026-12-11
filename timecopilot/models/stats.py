@@ -316,6 +316,8 @@ class AutoARIMA(Forecaster):
         self.prediction_intervals = prediction_intervals
 
     selects_specification = True
+    exogenous = True
+    """statsforecast's ARIMA takes exogenous regressors (ARIMAX)."""
 
     def fixed_specification(
         self, y: np.ndarray, freq: str, X: np.ndarray | None = None
@@ -338,10 +340,6 @@ class AutoARIMA(Forecaster):
             alias=self.alias,
         )
         return FixedSpecification(model, spec)
-
-    def supports_native_futr_exog(self) -> bool:
-        """statsforecast's ARIMA takes exogenous regressors (ARIMAX)."""
-        return True
 
     def statsforecast_model(self, season_length: int) -> _AutoARIMA:
         """The statsforecast AutoARIMA, with this wrapper's settings."""

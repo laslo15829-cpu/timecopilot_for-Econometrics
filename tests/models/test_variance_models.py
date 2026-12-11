@@ -40,6 +40,7 @@ def _wrappers(module):
         and isinstance(getattr(module, n), type)
         and issubclass(getattr(module, n), LogVarianceForecaster)
         and getattr(module, n) is not LogVarianceForecaster
+        and "__init__" in vars(getattr(module, n))  # not a shared base class
     ]
 
 
@@ -130,10 +131,12 @@ def test_other_models_are_re_estimated_each_day(cls):
 
 @pytest.mark.parametrize("cls", FIXED)
 def test_fixed_recursions_use_only_the_past(cls):
-    # nothing estimated: day i of the recursion = forecast from y before day i
+    # nothing estimated: day i of the recursion = forecast from y before day i.
+    # The starting values differ slightly (backcast on the days before the
+    # test period, see ArchVolatility.estimated), and their weight decays.
     y = _returns()
     out, _ = cls().one_step_variance(y, 3)
-    assert out[-1] == pytest.approx(cls()._forecast_variance(y[:-1], 1)[0])
+    assert out[-1] == pytest.approx(cls()._forecast_variance(y[:-1], 1)[0], rel=1e-4)
 
 
 def test_student_law_of_arch_models_reaches_the_var():

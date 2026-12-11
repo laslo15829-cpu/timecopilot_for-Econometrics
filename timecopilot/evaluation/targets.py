@@ -47,7 +47,8 @@ class TargetSpec:
     """True: the comparison always takes every model of the target that is
     not `optional`, whatever the LLM names; the LLM only adds optional ones."""
     time_budget: float | None
-    """Default seconds for a whole analysis (None: no limit)."""
+    """Default seconds on top of the models always compared (None: no
+    limit)."""
 
 
 TARGETS: dict[str, TargetSpec] = {

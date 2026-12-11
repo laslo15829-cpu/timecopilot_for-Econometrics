@@ -49,9 +49,8 @@ def test_time_budget_skips_only_optional_models():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     # the optional model is listed first: the required ones still run first
-    cv, skipped = one_step_cv(
-        df, [AutoRidgeVol(), GARCH(), EWMA()], 20, time.perf_counter()
-    )
+    # no time on top of the required models
+    cv, skipped, _ = one_step_cv(df, [AutoRidgeVol(), GARCH(), EWMA()], 20, 0.0)
     assert skipped == ["AutoRidgeVol"]
     assert {"GARCH", "EWMA"} <= set(cv.columns)
     assert "AutoRidgeVol" not in cv.columns
@@ -94,10 +93,8 @@ def test_optional_model_in_a_child_process_gives_the_same_forecasts():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     model = AutoRidgeVol(num_samples=2)
-    inside, _ = one_step_cv(df, [model], 20)  # no limit: this process
-    child, skipped = one_step_cv(
-        df, [model], 20, time.perf_counter() + 600
-    )  # spawned process
+    inside, _, _ = one_step_cv(df, [model], 20)  # no limit: this process
+    child, skipped, _ = one_step_cv(df, [model], 20, 1200.0)  # spawned process
     assert skipped == []
     np.testing.assert_allclose(child["AutoRidgeVol"], inside["AutoRidgeVol"])
 
@@ -118,8 +115,19 @@ def test_optional_model_is_stopped_at_the_time_budget():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     start = time.perf_counter()
-    cv, skipped = one_step_cv(
-        df, [GARCH(), AutoRidgeVol()], 20, time.perf_counter() + 1
-    )
+    cv, skipped, deadline = one_step_cv(df, [GARCH(), AutoRidgeVol()], 20, 2.0)
     assert skipped == ["AutoRidgeVol"] and "GARCH" in cv.columns
     assert time.perf_counter() - start < 30
+    assert deadline is not None
+
+
+def test_budget_starts_after_the_required_models():
+    # the required models take their time; the budget is counted after them
+    y = _returns(400)
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
+    )
+    start = time.perf_counter()
+    _, _, deadline = one_step_cv(df, [GARCH(), EWMA()], 20, 60.0)
+    required = time.perf_counter() - start
+    assert deadline - start == pytest.approx(required + 60.0, abs=1.0)

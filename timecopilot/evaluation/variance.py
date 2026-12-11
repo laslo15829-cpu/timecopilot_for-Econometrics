@@ -73,10 +73,10 @@ QUERY_NOTE = (
 TEST_DAYS = 250
 """One-day-ahead forecasts used to compare and backtest the models."""
 TIME_BUDGET = 7 * 60
-"""Default seconds for a whole variance analysis. The models that are not
-optional always run. The optional ones get half of the time left when the
-comparison starts: the VaR backtest of the model selected repeats the same
-number of one-day-ahead forecasts, so it fits in the other half."""
+"""Default seconds allowed on top of the models that are not optional, which
+always run in full. The optional models get the first half: the VaR backtest
+of the model selected repeats the same number of one-day-ahead forecasts, so
+it fits in the second half."""
 
 
 def _periods(df: pd.DataFrame) -> tuple[int, int]:
@@ -157,7 +157,7 @@ def _one_step_until(model, ys: list[np.ndarray], n_test: int, deadline):
     An optional model runs in a spawned process (so that a GPU already used
     here works there too), stopped at the deadline.
     """
-    if not getattr(model, "optional", False) or deadline is None:
+    if not getattr(model, "optional", False) or deadline in (None, float("inf")):
         return _one_step_all(model, ys, n_test)
     left = deadline - time.perf_counter()
     if left <= 0:
@@ -172,16 +172,18 @@ def _one_step_until(model, ys: list[np.ndarray], n_test: int, deadline):
 
 
 def one_step_cv(
-    df, models, n_test: int, deadline: float | None = None
-) -> tuple[pd.DataFrame, list[str]]:
+    df, models, n_test: int, time_budget: float | None = None
+) -> tuple[pd.DataFrame, list[str], float | None]:
     """unique_id, ds, cutoff, y and one column per model, for the last n_test days.
 
-    The models that are not `optional` run first, all of them. The optional
-    ones run next, in the order given, until `deadline` (see
-    _one_step_until); those stopped or not started are skipped.
+    The models that are not `optional` run first, all of them. Then the
+    budget starts: the optional ones run, in the order given, during the
+    first half of `time_budget` seconds (see _one_step_until); those stopped
+    or not started are skipped. None: no limit.
 
     Returns:
-        The forecasts, and the aliases of the skipped models.
+        The forecasts, the aliases of the skipped models, and the deadline
+        (time.perf_counter() value) at the end of the budget, None if no limit.
     """
     series = [s for _, s in df.groupby("unique_id", sort=False)]
     frames = []
@@ -192,39 +194,47 @@ def one_step_cv(
         frames.append(out)
     ordered = sorted(models, key=lambda m: getattr(m, "optional", False))
     ys = [s["y"].to_numpy(dtype=float) for s in series]
-    skipped = []
+    skipped, deadline, half = [], None, None
     for model in ordered:
-        results = _one_step_until(model, ys, n_test, deadline)
+        optional = getattr(model, "optional", False)
+        if optional and deadline is None and time_budget is not None:
+            # the budget starts once every required model has run
+            now = time.perf_counter()
+            deadline, half = now + time_budget, now + time_budget / 2
+        results = _one_step_until(model, ys, n_test, half)
         if results is None:
             skipped.append(model.alias)
             continue
         for out, (variance, _) in zip(frames, results, strict=True):
             out[model.alias] = variance
-    return pd.concat(frames, ignore_index=True), skipped
+    if deadline is None and time_budget is not None:
+        deadline = time.perf_counter() + time_budget
+    return pd.concat(frames, ignore_index=True), skipped, deadline
 
 
 def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
     """QLIKE of one-day-ahead forecasts over the backtest period, with
     Diebold-Mariano and MCS. Short series (< 300 days): cross-validation.
-    The optional models stop halfway to `dataset.deadline` (see TIME_BUDGET).
+    `dataset.time_budget`: seconds on top of the required models (see
+    TIME_BUDGET); sets `dataset.deadline` for the VaR backtest.
 
     Returns:
         eval_df, the one-day-ahead forecasts (None for the fallback) and the
         text of the tests.
     """
     n_sel, n_bt = _periods(dataset.df)
-    now = time.perf_counter()
-    deadline = getattr(dataset, "deadline", None)
-    half = None if deadline is None else now + (deadline - now) / 2
+    budget = getattr(dataset, "time_budget", None)
     skipped: list[str] = []
     if n_bt < 50:
         cv = TimeCopilotForecaster(models=models).cross_validation(
             df=dataset.df, h=dataset.h, freq=dataset.freq
         )
     elif n_sel:
-        cv, skipped = one_step_cv(_drop_last(dataset.df, n_bt), models, n_sel, half)
+        cv, skipped, dataset.deadline = one_step_cv(
+            _drop_last(dataset.df, n_bt), models, n_sel, budget
+        )
     else:
-        cv, skipped = one_step_cv(dataset.df, models, n_bt, half)
+        cv, skipped, dataset.deadline = one_step_cv(dataset.df, models, n_bt, budget)
     aliases = [m.alias for m in models if m.alias not in skipped]
     eval_df = score(cv, dataset.df, aliases)
     eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)

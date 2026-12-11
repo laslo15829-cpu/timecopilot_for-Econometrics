@@ -1,5 +1,4 @@
 import re
-import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -604,10 +603,10 @@ class TimeCopilot:
             llm: The LLM to use.
             forecasters: A list of forecasters to use. If not provided,
                 TimeCopilot will use the default forecasters.
-            time_budget: Seconds allowed for a whole analysis, counted once
-                the dataset is parsed. The models that are not optional always
-                run; the optional ones (ML, neural, foundation) stop in time
-                and are named in the result when skipped. None: the target's
+            time_budget: Seconds allowed on top of the models that are not
+                optional, which always run in full: the optional ones (ML,
+                neural, foundation) and the VaR backtest stop in time, and the
+                models skipped are named in the result. None: the target's
                 default (7 minutes for the variance); float("inf"): no limit.
             **kwargs: Additional keyword arguments to pass to the agent.
         """
@@ -1341,7 +1340,7 @@ class TimeCopilot:
         """Add the target's instructions and input warning to the user prompt."""
         spec = get_target(self.dataset.target)
         budget = spec.time_budget if self.time_budget is None else self.time_budget
-        self.dataset.deadline = None if budget is None else time.perf_counter() + budget
+        self.dataset.time_budget = budget
         models = self.models_by_target[spec.name]
         extra = spec.instructions.format(
             models=", ".join(models),

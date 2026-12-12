@@ -36,11 +36,15 @@ class EstimationResult:
     residuals: dict[tuple[str, str], Residuals] = field(default_factory=dict)
     """In-sample residuals per (model, series), for `plot_residuals`."""
     data: pd.DataFrame | None = None
-    """The data estimated on."""
+    """The data estimated on (for the footer of `academic_table`)."""
 
     def plot(self, models: list[str] | None = None):
         """The estimates of each model (see `plot`)."""
         return plot(self.table, models)
+
+    def academic_table(self, models: list[str] | None = None) -> pd.DataFrame:
+        """The estimates side by side as in a paper (see `academic_table`)."""
+        return academic_table(self.table, self.data, models)
 
     def plot_residuals(self, model: str, unique_id: str | None = None):
         """Residuals of one model over time, their autocorrelations and their
@@ -200,6 +204,87 @@ def plot(table: pd.DataFrame, models: list[str] | None = None):
         ax.set_title(f"{name} ({kind})")
     fig.tight_layout()
     return fig
+
+
+STARS = ((0.01, "***"), (0.05, "**"), (0.10, "*"))
+"""Significance stars of the academic table (the usual 1%, 5%, 10%)."""
+
+FOOTER_TESTS = ("ljungbox", "arch_lm", "jarque_bera", "breusch_pagan", "cusum")
+"""Residual tests shown in the footer of the academic table (p-values)."""
+
+
+def _stars(p: float) -> str:
+    return next((mark for level, mark in STARS if p < level), "")
+
+
+def academic_table(
+    table: pd.DataFrame, data: pd.DataFrame | None, models: list[str] | None = None
+) -> pd.DataFrame:
+    """One column per model and series, as in a paper: each coefficient with
+    its stars over its standard error in parentheses; then the footer: number
+    of observations, mean and standard deviation of the dependent variable,
+    exogenous regressors (Yes/No), type of standard errors, fit statistics
+    and the p-values of the main residual tests. Every cell is read from the
+    estimation table or the data. Importances (no standard error) are left
+    out: their models have no column."""
+    part = table[table["kind"].isin(["coefficient", "statistic", "diagnostic"])]
+    if models is not None:
+        part = part[part["model"].isin(models)]
+    keys = [
+        k
+        for k in dict.fromkeys(zip(part["model"], part["unique_id"], strict=True))
+        if ((part["model"] == k[0]) & (part["kind"] == "coefficient")).any()
+    ]
+    cols, terms = {}, []
+    exog = [
+        c
+        for c in (data.columns if data is not None else [])
+        if c not in ("unique_id", "ds", "y")
+    ]
+    for model, uid in keys:
+        rows = part[(part["model"] == model) & (part["unique_id"] == uid)]
+        cell = {}
+        for r in rows[rows["kind"] == "coefficient"].itertuples():
+            terms.append(r.term)
+            cell[r.term] = f"{r.estimate:.4g}{_stars(r.pvalue)} ({r.std_error:.3g})"
+        stat = dict(zip(rows["term"], rows["estimate"], strict=True))
+        diag = rows[rows["kind"] == "diagnostic"]
+        pvals = dict(zip(diag["term"], diag["pvalue"], strict=True))
+        if "nobs" in stat:
+            cell["Observations"] = f"{stat['nobs']:.0f}"
+        if data is not None and str(uid) in set(map(str, data["unique_id"])):
+            y = data.loc[data["unique_id"].astype(str) == str(uid), "y"]
+            cell["Mean of y"] = f"{y.mean():.4g}"
+            cell["S.d. of y"] = f"{y.std():.4g}"
+        cell["Exogenous regressors"] = "Yes" if exog else "No"
+        cell["Standard errors"] = "Model-based (likelihood or OLS)"
+        for name in ("llf", "aic", "bic", "hqic"):
+            if name in stat:
+                cell[name.upper() if name != "llf" else "Log-likelihood"] = (
+                    f"{stat[name]:.4g}"
+                )
+        for test in FOOTER_TESTS:
+            if test in pvals:
+                cell[f"{test} p"] = f"{pvals[test]:.3f}"
+        cols[f"{model} ({uid})" if part["unique_id"].nunique() > 1 else model] = cell
+    footer = [
+        "Observations",
+        "Mean of y",
+        "S.d. of y",
+        "Exogenous regressors",
+        "Standard errors",
+        "Log-likelihood",
+        "AIC",
+        "BIC",
+        "HQIC",
+        *[f"{t} p" for t in FOOTER_TESTS],
+    ]
+    index = [*dict.fromkeys(terms), *footer]
+    out = pd.DataFrame(cols).reindex(index).dropna(how="all").fillna("")
+    out.attrs["note"] = (
+        "*** p<0.01, ** p<0.05, * p<0.1; standard errors in parentheses."
+    )
+    return out
 
 
 def plot_residuals(

@@ -19,7 +19,11 @@ from .measures import (
     granger_pairs,
     granger_summary,
     integration_order,
+    johansen_ranks,
     mcs_summary,
+    structural_breaks,
+    unit_root_pvalues,
+    vif,
 )
 
 BASELINE = "SeasonalNaive"
@@ -498,4 +502,44 @@ def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
             "Exogenous regressors, in this order (statsmodels names them by "
             f"position: x1 or x0.L0 for the first): {', '.join(cols)}."
         )
-    return table, notes, residuals
+    return table, [*notes, *input_tests(df, cols)], residuals
+
+
+def input_tests(df: pd.DataFrame, cols: list[str]) -> list[str]:
+    """Tests of the data of the estimation, per series: the unit-root tests
+    (arch), the breaks of y on the constant and the regressors (Bai-Perron,
+    ruptures) with their dates, the variance inflation factors of the
+    regressors; and, for series side by side on the same dates, Johansen's
+    cointegration rank."""
+    lines = [
+        "Unit-root tests (null: unit root; KPSS: stationarity; Zivot-Andrews "
+        "allows one break):"
+    ]
+    for uid, s in df.groupby("unique_id", sort=False):
+        y = s["y"].to_numpy(dtype=float)
+        p = ", ".join(f"{k} p={v:.3f}" for k, v in unit_root_pvalues(y).items())
+        lines.append(f"{uid}: {p}")
+        X = s[cols].to_numpy(dtype=float) if cols else None
+        d = integration_order(y)
+        breaks = structural_breaks(
+            np.diff(y, n=d), None if X is None else np.diff(X, n=d, axis=0)
+        )
+        dates = ", ".join(str(s["ds"].iloc[b + d].date()) for b in breaks) or "none"
+        lines.append(
+            f"{uid}: breaks in the coefficients of y on the constant"
+            + (" and the regressors" if cols else "")
+            + (f", in differences of order {d} (unit root not rejected)" if d else "")
+            + f" (Bai-Perron, BIC): {dates}"
+        )
+        if len(cols) > 1:
+            v = ", ".join(f"{k}={x:.3g}" for k, x in vif(X, cols).items())
+            lines.append(f"{uid}: variance inflation factors: {v}")
+    wide = df.pivot(index="ds", columns="unique_id", values="y").dropna()
+    if wide.shape[1] > 1 and len(wide) > 2 * wide.shape[1] + 10:
+        ranks = johansen_ranks(wide)
+        lines.append(
+            f"Johansen cointegration rank of {', '.join(map(str, wide.columns))} "
+            f"at 5%: trace {ranks['trace']}, maximum eigenvalue "
+            f"{ranks['max_eigenvalue']}."
+        )
+    return lines

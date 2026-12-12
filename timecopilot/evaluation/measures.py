@@ -559,3 +559,100 @@ def error_table(cv_df: pd.DataFrame, models, tests) -> pd.DataFrame:
     """`tests(y, forecast)` (error_tests or variance_error_tests) applied to
     the forecasts of every model of the comparison, one row per model."""
     return pd.DataFrame([{"model": m, **tests(cv_df["y"], cv_df[m])} for m in models])
+
+
+# --- input tests of the estimation task -----------------------------------------
+
+UNIT_ROOT_TESTS = ("ADF", "PhillipsPerron", "DFGLS", "ZivotAndrews", "KPSS")
+"""The unit-root tests of arch run on each series (null: unit root, except
+KPSS: stationarity; Zivot-Andrews allows one break in the level and trend)."""
+
+
+def unit_root_pvalues(y) -> dict[str, float]:
+    """p-value of each test of UNIT_ROOT_TESTS (arch.unitroot, lags by AIC)."""
+    import arch.unitroot as ur
+
+    y = np.asarray(y, dtype=float)
+    return {name: float(getattr(ur, name)(y).pvalue) for name in UNIT_ROOT_TESTS}
+
+
+BREAK_TRIMMING = 0.15
+"""Smallest share of the sample between two breaks (Bai and Perron, 2003)."""
+
+MAX_BREAKS = 5
+"""Most breaks searched (Bai and Perron's usual maximum)."""
+
+
+def structural_breaks(y, regressors=None) -> list[int]:
+    """Positions of the breaks in the coefficients of y = X b + e (X: the
+    constant and the regressors), Bai-Perron's global minimum of the sum of
+    squared residuals by dynamic programming (ruptures Dynp, linear cost),
+    the number of breaks chosen by BIC up to MAX_BREAKS, at least
+    BREAK_TRIMMING of the sample between two breaks. Bai and Perron's sup-F
+    tests have no maintained Python implementation: the number is chosen by
+    the information criterion, one of their two methods."""
+    import ruptures as rpt
+
+    y = np.asarray(y, dtype=float)
+    n = len(y)
+    X = np.ones((n, 1))
+    if regressors is not None:
+        X = np.column_stack([X, np.asarray(regressors, dtype=float)])
+    k = X.shape[1]
+    min_size = max(int(BREAK_TRIMMING * n), k + 1)
+    max_breaks = min(MAX_BREAKS, n // min_size - 1)
+    if max_breaks < 1:
+        return []
+    algo = rpt.Dynp(model="linear", min_size=min_size, jump=1).fit(
+        np.column_stack([y, X])
+    )
+
+    def bic(bkps: list[int]) -> float:
+        ssr = algo.cost.sum_of_costs(bkps)
+        m = len(bkps) - 1
+        return n * np.log(ssr / n) + ((m + 1) * k + m) * np.log(n)
+
+    best = [n]
+    for m in range(1, max_breaks + 1):
+        bkps = algo.predict(n_bkps=m)
+        if bic(bkps) < bic(best):
+            best = bkps
+    return best[:-1]
+
+
+def vif(regressors, names) -> dict[str, float]:
+    """Variance inflation factor of each regressor (statsmodels, with a
+    constant): above 10, the usual threshold, its coefficient is imprecise
+    because the other regressors almost explain it."""
+    from statsmodels.stats.outliers_influence import variance_inflation_factor
+
+    X = np.column_stack([np.ones(len(regressors)), np.asarray(regressors, float)])
+    return {
+        name: float(variance_inflation_factor(X, j + 1)) for j, name in enumerate(names)
+    }
+
+
+def johansen_ranks(Y, det_order: int = 0) -> dict[str, int]:
+    """Cointegration rank of the series side by side at 5%, by Johansen's trace
+    and maximum eigenvalue tests (statsmodels coint_johansen; constant term:
+    det_order 0), with the lags in differences chosen by AIC up to Schwert's
+    maximum lag (statsmodels select_order, as the VECM model does)."""
+    from statsmodels.tsa.vector_ar.vecm import coint_johansen, select_order
+
+    from ..models.econometrics import schwert_lags
+
+    Y = np.asarray(Y, dtype=float)
+    lags = select_order(Y, maxlags=schwert_lags(len(Y)), deterministic="ci").aic
+    res = coint_johansen(Y, det_order, max(int(lags), 1))
+    column = 1  # critical values at 90%, 95%, 99%
+
+    def rank(stats_, crit):
+        r = 0
+        while r < len(stats_) and stats_[r] > crit[r, column]:
+            r += 1
+        return r
+
+    return {
+        "trace": rank(res.lr1, res.cvt),
+        "max_eigenvalue": rank(res.lr2, res.cvm),
+    }

@@ -93,6 +93,7 @@ dependencies = [
   "prophet>=1.1.7",
   "pydantic-ai>=0.7.0",
   "pytorch-lightning==2.4.0",
+  "ruptures>=1.1.10",
   "scipy<=1.15.3 ; python_full_version < '3.11'",
   "scipy>=1.17.1 ; python_full_version >= '3.11'",
   "statsforecast>=2.0.2",

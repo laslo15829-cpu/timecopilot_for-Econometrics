@@ -10,7 +10,7 @@ import pandas as pd
 from .utils.design import Design
 from .utils.forecaster import INFERENCE_COLUMNS, Forecaster, Residuals
 
-__all__ = ["IV2SLS", "PanelFE"]
+__all__ = ["IV2SLS", "OLSX", "PanelFE"]
 
 WILD_BOOTSTRAP_CLUSTERS = 50
 """Below this number of clusters, the clustered standard errors are too
@@ -270,3 +270,107 @@ class IV2SLS(Forecaster):
             (key, "anderson_rubin", float(ar), np.nan, float(ar_p), "diagnostic"),
             (key, "rank_cragg_donald", float(rk), np.nan, float(rk_p), "diagnostic"),
         ]
+
+
+QUARTILES = (0.25, 0.5, 0.75)
+"""Values of the conditioning variable at which the conditional slopes are
+given: its quartiles, computed on the data."""
+
+
+class OLSX(Forecaster):
+    """Linear regression with interactions (statsmodels formula), standard
+    errors clustered at `design.cluster`, and its marginal effects computed by
+    marginaleffects (the Python port of the R package): the average marginal
+    effect (AME) of each regressor, the marginal effect at the means (MEM),
+    and for each interaction (x, w) the slope of x at the quartiles of w.
+    Without interaction the marginal effect is the coefficient.
+
+    marginaleffects rather than statsmodels' get_margeff: get_margeff takes
+    the product x:w as a third variable and gives a wrong effect of x when
+    the model has interactions. marginaleffects needs Python >= 3.12."""
+
+    supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
+    exogenous: ClassVar[bool] = True
+    forecasts: ClassVar[bool] = False
+
+    def __init__(self, alias: str = "OLSX"):
+        self.alias = alias
+
+    def forecast(self, df, h, freq=None, level=None, quantiles=None, **kwargs):
+        raise ValueError(f"{self.alias} estimates effects and does not forecast.")
+
+    def estimate(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
+    ) -> pd.DataFrame:
+        """Coefficients, fit statistics and the marginal effects as rows of
+        kind "marginal". One key, "ols"."""
+        import statsmodels.formula.api as smf
+
+        try:
+            from marginaleffects import avg_slopes, datagrid, slopes
+        except ImportError as error:
+            raise ValueError(
+                f"{self.alias} needs marginaleffects (Python >= 3.12)."
+            ) from error
+        design = design or Design()
+        cols = [
+            c for c in df.columns if c not in ("unique_id", "ds", "y", design.cluster)
+        ]
+        if not cols:
+            raise ValueError(f"{self.alias} needs exogenous columns.")
+        data = df.dropna(subset=["y", *cols]).reset_index(drop=True)
+        names = {c: f"x{j}" for j, c in enumerate(cols)}
+        back = {v: k for k, v in names.items()}
+        flat = data[["y", *cols]].rename(columns=names)
+        terms = list(names.values())
+        terms += [f"{names[a]}:{names[b]}" for a, b in design.interactions]
+        groups = pd.factorize(data[design.cluster])[0]
+        res = smf.ols("y ~ " + " + ".join(terms), data=flat).fit(
+            cov_type="cluster", cov_kwds={"groups": groups}
+        )
+
+        def label(term: str) -> str:
+            return ":".join(back.get(t, t) for t in term.split(":"))
+
+        key = "ols"
+        rows = [
+            (key, label(t), res.params[t], res.bse[t], res.pvalues[t], "coefficient")
+            for t in res.params.index
+        ]
+        stats = {"nobs": res.nobs, "r2": res.rsquared, "r2_adj": res.rsquared_adj}
+        rows += [
+            (key, k, float(v), np.nan, np.nan, "statistic") for k, v in stats.items()
+        ]
+        for c, name in names.items():
+            for what, out in (
+                ("AME", avg_slopes(res, variables=name)),
+                ("MEM", slopes(res, variables=name, newdata="mean")),
+            ):
+                rows.append(_marginal(key, f"{what} {c}", out.to_dicts()[0]))
+        for a, b in design.interactions:
+            grid = [float(q) for q in data[b].quantile(QUARTILES)]
+            out = slopes(
+                res,
+                variables=names[a],
+                newdata=datagrid(res, **{names[b]: grid}),
+            )
+            for q, row in zip(QUARTILES, out.to_dicts(), strict=True):
+                term = f"slope {a} | {b}=q{q:.2f} ({row[names[b]]:.3g})"
+                rows.append(_marginal(key, term, row))
+        return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
+
+
+def _marginal(key: str, term: str, row: dict) -> tuple:
+    """One marginaleffects result as a row of kind "marginal"."""
+    return (
+        key,
+        term,
+        float(row["estimate"]),
+        float(row["std_error"]),
+        float(row["p_value"]),
+        "marginal",
+    )

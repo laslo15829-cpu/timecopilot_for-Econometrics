@@ -110,7 +110,7 @@ def test_every_estimated_model_gets_its_residual_tests():
     assert "cusum" in set(diag.loc[diag["model"] == "ARDL", "term"])
     assert "cusum" not in set(diag.loc[diag["model"] == "SARIMAX", "term"])
     assert {"breusch_pagan", "white"} <= set(diag["term"])
-    assert "residual tests:" in result.text
+    assert "tests:" in result.text
 
 
 def test_ardl_residual_tests_are_those_of_its_residuals():

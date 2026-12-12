@@ -93,6 +93,6 @@ def test_estimate_adds_residual_tests_and_their_plot():
     )
     diag = res.table[res.table["kind"] == "diagnostic"]
     assert {"ljungbox", "arch_lm", "jarque_bera"} <= set(diag["term"])
-    assert "residual tests: " in res.text and "no ARCH effect" in res.text
+    assert "tests: " in res.text and "no ARCH effect" in res.text
     fig = res.plot_residuals("GARCH")
     assert len(fig.axes) == 3

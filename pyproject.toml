@@ -79,6 +79,7 @@ dependencies = [
   "lightning>=2.4.0",
   "linearmodels>=7.0,<7.1",
   "logfire>=4.11.0",
+  "marginaleffects>=0.6.2 ; python_full_version >= '3.12'",
   "matplotlib>=3.10.6",
   "mlforecast>=1.0.2",
   "mlstm-kernels>=2.0.4 ; python_full_version >= '3.11'",
@@ -182,3 +183,8 @@ select = ["B", "E", "F", "I", "SIM", "UP"]
 [tool.ruff.lint.isort]
 known-local-folder = ["timecopilot"]
 no-lines-before = ["local-folder"]
+
+[tool.uv]
+# plotnine 0.15 (pulled by marginaleffects) requires statsmodels 0.15; the
+# package is validated on statsmodels 0.14
+constraint-dependencies = ["plotnine<0.15"]

@@ -153,10 +153,15 @@ def text(table: pd.DataFrame, notes: list[str], level: float = SIGNIFICANCE) -> 
                 f"  {row.term}: permutation importance {row.estimate:.4g} "
                 f"(s.d. {row.std_error:.3g})"
             )
+        for row in part[part["kind"] == "marginal"].itertuples():
+            lines.append(
+                f"  {row.term}: {row.estimate:.4g} (s.e. {row.std_error:.3g}, "
+                f"p={row.pvalue:.3f})"
+            )
         diag = part[part["kind"] == "diagnostic"]
         if not diag.empty:
             lines.append(
-                "  residual tests: "
+                "  tests: "
                 + "; ".join(_diagnostic(r, level) for r in diag.itertuples())
             )
         stat = part[part["kind"] == "statistic"]

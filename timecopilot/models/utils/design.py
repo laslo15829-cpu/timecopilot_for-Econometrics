@@ -15,3 +15,6 @@ class Design:
     """Level of the clustered standard errors."""
     fixed_effects: tuple[str, ...] = ("unique_id", "ds")
     """Unit and time fixed effects (panel models)."""
+    interactions: tuple[tuple[str, str], ...] = ()
+    """Pairs of columns that interact (OLSX): (x, w) adds x, w and x * w, and
+    the marginal effect of x is given at the quartiles of w."""

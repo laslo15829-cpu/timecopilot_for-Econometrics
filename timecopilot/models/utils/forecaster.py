@@ -43,8 +43,9 @@ INFERENCE_COLUMNS = [
 """Columns of `Forecaster.estimate`. kind: "coefficient" (with standard
 error and p-value), "statistic" (fit statistics: no standard error),
 "importance" (permutation importance of a machine learning model: no
-standard error, no p-value) or "diagnostic" (a test: the statistic or the
-coefficient it is about, and its p-value)."""
+standard error, no p-value), "diagnostic" (a test: the statistic or the
+coefficient it is about, and its p-value) or "marginal" (a marginal effect
+with its standard error and p-value)."""
 
 
 def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:

@@ -1,5 +1,5 @@
 import os
-from typing import ClassVar
+from typing import ClassVar, cast
 
 import numpy as np
 import pandas as pd
@@ -63,7 +63,7 @@ def run_automlforecast_model(
         )
     if level is not None:
         raise ValueError(
-            f"Level is not supported for {alias}. " "Please use `quantiles` instead."
+            f"Level is not supported for {alias}. Please use `quantiles` instead."
         )
     qc = QuantileConverter(level=None, quantiles=quantiles)
     mf = AutoMLForecast(
@@ -130,7 +130,9 @@ class AutoMLImportance(Forecaster):
             )
             name = self.automl_class.__name__
             fitted = mf.models_[name]
-            data = fitted.preprocess(series)
+            # preprocess returns a DataFrame unless return_X_y=True (its
+            # return type is the union of both).
+            data = cast(pd.DataFrame, fitted.preprocess(series))
             features = [c for c in data.columns if c not in ("unique_id", "ds", "y")]
             result = permutation_importance(
                 fitted.models_[name],

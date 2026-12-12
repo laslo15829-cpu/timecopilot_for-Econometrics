@@ -399,3 +399,76 @@ def granger_pairs(df: pd.DataFrame) -> str:
             if a != b:
                 lines.append(f"{b} -> {a}: {_granger_line(wide[a], wide[b])}")
     return "\n".join(lines)
+
+
+# --- residual analysis ---------------------------------------------------------
+
+RESIDUAL_LAGS = 10
+"""Lags of the Ljung-Box and ARCH-LM tests of the residuals, at most n / 5 (the
+same textbook rule as the input diagnostics)."""
+
+MAX_WHITE_REGRESSORS = 5
+"""White's test regresses the squared residuals on the regressors, their
+squares and cross products: beyond 5 regressors (20 terms with the constant)
+it loses its power on the samples of this tool, and only Breusch-Pagan runs."""
+
+
+def residual_tests(
+    resid,
+    regressors=None,
+    standardized: bool = False,
+    ols: bool = False,
+    n_params: int = 0,
+    lags: int | None = None,
+) -> dict[str, tuple[float, float]]:
+    """Tests of the residuals of an estimated model, {name: (statistic,
+    p-value)} (p-value nan for Durbin-Watson, which has no p-value in
+    statsmodels). All from statsmodels and scipy:
+
+    - ljungbox: no autocorrelation left (Ljung-Box);
+    - ljungbox_squared: no autocorrelation of the squares (McLeod-Li);
+    - arch_lm: no ARCH effect left (Engle's LM test);
+    - jarque_bera: normality;
+    - durbin_watson: first-order autocorrelation (raw residuals only);
+    - breusch_pagan and white: homoskedasticity against the regressors (when
+      the model has regressors; `regressors` holds the constant);
+    - cusum: stable coefficients (Ploberger-Kramer CUSUM of least-squares
+      residuals, `ols` only).
+
+    `standardized`: residuals divided by their conditional standard deviation
+    (variance models), for which the test of the squares and the ARCH-LM test
+    check that the model captured the clustering."""
+    from statsmodels.stats.diagnostic import (
+        acorr_ljungbox,
+        breaks_cusumolsresid,
+        het_arch,
+        het_breuschpagan,
+        het_white,
+    )
+    from statsmodels.stats.stattools import durbin_watson
+
+    e = np.asarray(resid, dtype=float)
+    keep = np.isfinite(e)
+    e = e[keep]
+    lags = lags or max(1, min(RESIDUAL_LAGS, len(e) // 5))
+    out = {}
+    for name, series in (("ljungbox", e), ("ljungbox_squared", e**2)):
+        lb = acorr_ljungbox(series, lags=[lags])
+        out[name] = (float(lb["lb_stat"].iloc[0]), float(lb["lb_pvalue"].iloc[0]))
+    lm, lm_p, _, _ = het_arch(e, nlags=lags)
+    out["arch_lm"] = (float(lm), float(lm_p))
+    jb = stats.jarque_bera(e)
+    out["jarque_bera"] = (float(jb.statistic), float(jb.pvalue))
+    if not standardized:
+        out["durbin_watson"] = (float(durbin_watson(e)), float("nan"))
+    if regressors is not None:
+        X = np.asarray(regressors, dtype=float)[keep]
+        bp = het_breuschpagan(e, X)
+        out["breusch_pagan"] = (float(bp[0]), float(bp[1]))
+        if 1 < X.shape[1] <= MAX_WHITE_REGRESSORS + 1:
+            wh = het_white(e, X)
+            out["white"] = (float(wh[0]), float(wh[1]))
+    if ols:
+        stat, p, _ = breaks_cusumolsresid(e, ddof=n_params)
+        out["cusum"] = (float(stat), float(p))
+    return out

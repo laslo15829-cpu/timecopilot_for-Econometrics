@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from timecopilot.models.stats import GARCH, SeasonalNaive
 from timecopilot.models.utils.forecaster import Residuals
@@ -80,3 +81,36 @@ def test_var_residuals_have_one_column_per_equation():
     (res,) = model.residuals().values()
     assert res.names == ("a", "b")
     assert res.values.shape[1] == 2 and res.ols
+
+
+def test_residual_tests_match_statsmodels():
+    from statsmodels.stats.diagnostic import (
+        acorr_ljungbox,
+        breaks_cusumolsresid,
+        het_arch,
+        het_breuschpagan,
+    )
+
+    from timecopilot.evaluation import measures
+
+    rng = np.random.default_rng(0)
+    e = rng.normal(size=300)
+    X = np.column_stack([np.ones(300), rng.normal(size=(300, 2))])
+    out = measures.residual_tests(e, X, ols=True, n_params=3)
+    lb = acorr_ljungbox(e, lags=[10])
+    assert out["ljungbox"][1] == pytest.approx(lb["lb_pvalue"].iloc[0])
+    lb2 = acorr_ljungbox(e**2, lags=[10])
+    assert out["ljungbox_squared"][1] == pytest.approx(lb2["lb_pvalue"].iloc[0])
+    assert out["arch_lm"][1] == pytest.approx(het_arch(e, nlags=10)[1])
+    assert out["breusch_pagan"][1] == pytest.approx(het_breuschpagan(e, X)[1])
+    assert out["cusum"][1] == pytest.approx(breaks_cusumolsresid(e, ddof=3)[1])
+    assert "durbin_watson" in out and "white" in out
+
+
+def test_standardized_residuals_have_no_durbin_watson_and_no_cusum():
+    from timecopilot.evaluation import measures
+
+    out = measures.residual_tests(
+        np.random.default_rng(1).normal(size=200), standardized=True
+    )
+    assert set(out) == {"ljungbox", "ljungbox_squared", "arch_lm", "jarque_bera"}

@@ -95,7 +95,8 @@ def test_analyze_with_variance_target():
     assert result.output.reason_for_selection.startswith("GARCH has a QLIKE of")
     assert len(result.cv_df) == 250
     assert result.output.risk_analysis.startswith("Fitted parameters:")
-    assert "arch_lm=" in result.output.tsfeatures_analysis
+    assert "arch_lm_pvalue=" in result.output.tsfeatures_analysis
+    assert "kpss_pvalue=" in result.output.tsfeatures_analysis
     assert result.output.anomaly_analysis.startswith("VaR 99% backtest of GARCH")
     assert "Kupiec p=" in result.output.anomaly_analysis
     assert len(result.anomalies_df) == 250

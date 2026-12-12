@@ -128,7 +128,9 @@ def diagnose(df: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     lines, rows = [], {}
     for uid, series in df.groupby("unique_id"):
         pvalues = variance_diagnostics(series["y"])
-        rows[uid] = pvalues
+        # named as p-values, so that the report and the question agent do not
+        # read them as test statistics
+        rows[uid] = {f"{k}_pvalue": v for k, v in pvalues.items()}
         tests = ", ".join(f"{k} p={v:.3g}" for k, v in pvalues.items())
         lines.append(f"{uid}: {tests}")
     features_df = pd.DataFrame.from_dict(rows, orient="index")

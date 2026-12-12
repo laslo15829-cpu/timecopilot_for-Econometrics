@@ -64,6 +64,7 @@ from .models.neural import (
     AutoPatchTSTVol,
     AutoTFTVol,
 )
+from .models.panel import IV2SLS, OLSX, DoubleMLPLR, LinearDMLCATE, PanelFE
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
@@ -99,6 +100,7 @@ from .models.stats import (
     ThetaVol,
     ZeroModel,
 )
+from .models.utils.design import Design
 from .models.utils.forecaster import maybe_infer_freq
 from .utils.experiment_handler import (
     ExperimentDataset,
@@ -128,6 +130,13 @@ DEFAULT_MODELS: list[Forecaster] = [
     VAR(),
     VECM(),
     DynamicFactor(),
+    # estimators (estimate only, left out of the forecast comparison); the
+    # causal ones need design=Design(...)
+    PanelFE(),
+    IV2SLS(),
+    OLSX(),
+    DoubleMLPLR(),
+    LinearDMLCATE(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
@@ -521,6 +530,89 @@ DROPPED_NOTE = (
 gap in it (a missing list item) is explained."""
 
 
+QUANTITY_WORDS = {
+    "variance": re.compile(r"\bvariances?\b", re.IGNORECASE),
+    "sigma": re.compile(
+        r"\b(volatility|volatilities|sigma|standard deviation)\b", re.IGNORECASE
+    ),
+    "VaR": re.compile(r"\bVaR\b|\bvalue[- ]at[- ]risk\b", re.IGNORECASE),
+    "ES": re.compile(r"\bES\b|\bexpected shortfall\b"),
+}
+"""The words that name each quantity of a variance forecast."""
+
+
+def _quantity(column: str, models) -> str | None:
+    """The quantity in a column of a variance forecast: "{model}" is the
+    variance, "{model}-sigma" the volatility, "{model}-VaR-99" and
+    "{model}-ES-99" the risk measures (None: another column)."""
+    for model in models:
+        if column == model:
+            return "variance"
+        rest = column.removeprefix(f"{model}-")
+        if rest != column:
+            kind = rest.split("-")[0]
+            return kind if kind in QUANTITY_WORDS else None
+    return None
+
+
+def _mislabelled_sentences(text: str, fcst_df, target: str) -> list[str]:
+    """Sentences that put a number of the forecast under the name of another
+    quantity, e.g. a variance called a volatility: the sentence names one or
+    more quantities, the number is a value of the forecast, and none of the
+    columns that hold this value is of a quantity the sentence names. Only
+    for the variance target, whose forecast holds several quantities."""
+    if target != "variance" or fcst_df is None:
+        return []
+    models = [
+        c
+        for c in fcst_df.columns
+        if c not in ("unique_id", "ds") and f"{c}-sigma" in fcst_df.columns
+    ]
+    values = [
+        (kind, float(v))
+        for c in fcst_df.columns
+        if (kind := _quantity(c, models))
+        for v in fcst_df[c].dropna()
+    ]
+    bad = []
+    for line in text.split("\n"):
+        for sentence in re.split(r"(?<=\.)[ \t]+", line):
+            named = {k for k, w in QUANTITY_WORDS.items() if w.search(sentence)}
+            if not named:
+                continue
+            for token in _NUMBER.findall(sentence):
+                digits = len(token.split(".")[1]) if "." in token else 0
+                if digits == 0:
+                    continue  # a level (99), a count, a horizon
+                kinds = {
+                    kind
+                    for kind, v in values
+                    if abs(round(v, digits) - float(token)) < 0.5 * 10**-digits
+                }
+                if kinds and not kinds & named:
+                    bad.append(sentence)
+                    break
+    return bad
+
+
+def _drop_listed(text: str, sentences: list[str]) -> str:
+    """Remove the given sentences, line by line, keeping the layout."""
+    lines = []
+    for line in text.split("\n"):
+        parts = re.split(r"(?<=\.)[ \t]+", line)
+        keep = [s for s in parts if s not in sentences]
+        if keep or not line.strip():
+            lines.append(" ".join(keep))
+    return "\n".join(lines)
+
+
+MISLABELLED_NOTE = (
+    "\n\n({n} sentence(s) removed: they gave a forecast number under the name "
+    "of another quantity (variance, volatility, VaR, ES).)"
+)
+"""Added to an answer that lost sentences to the label check."""
+
+
 def _is_source(part, series_text: str) -> bool:
     """Whether a message part may back a number written by the LLM."""
     if isinstance(part, ToolReturnPart):
@@ -688,6 +780,9 @@ class TimeCopilot:
                 models[spec.baseline] = spec.make_baseline()
             self.models_by_target[name] = models
         self.forecasters = self.models_by_target["mean"]
+        # the estimators that do not forecast (panels, IV, DML) run only in
+        # estimate: the forecasting agent is not offered them
+        forecasting = [a for a, m in self.forecasters.items() if m.forecasts]
         self.system_prompt = f"""
         You're a forecasting expert. You will be given a time series 
         as a list of numbers and your task is to determine the best model for it. 
@@ -699,7 +794,7 @@ class TimeCopilot:
 
         2. cross_validation_tool: Performs cross-validation for one or more models.
         Takes a list of model names and returns their cross-validation results.
-        Available models are: {", ".join(self.forecasters.keys())}
+        Available models are: {", ".join(forecasting)}
 
         3. forecast_tool: Generates forecasts using a selected model.
         Takes a model name and returns forecasted values.
@@ -911,6 +1006,23 @@ class TimeCopilot:
                     """Try different methods to display plot,
                     prioritizing terminal viewers."""
 
+                    # Priority 0: a notebook (Jupyter, Colab) shows the image
+                    # in the output of the cell
+                    try:
+                        from IPython import get_ipython
+
+                        shell = get_ipython()
+                        if shell is not None and "IPKernelApp" in shell.config:
+                            from IPython.display import Image, display
+
+                            display(Image(filename=plot_file))
+                            return (
+                                f"Plot saved as '{plot_file}' and displayed in "
+                                "the notebook"
+                            )
+                    except ImportError:
+                        pass
+
                     # Priority 1: Try terminal image viewers first (for tmux/terminal)
                     terminal_viewers = [
                         ("imgcat", [plot_file]),  # iTerm2
@@ -960,15 +1072,18 @@ class TimeCopilot:
                     try:
                         import webbrowser
 
-                        webbrowser.open(f"file://{os.path.abspath(plot_file)}")
-                        return f"Plot saved as '{plot_file}' and opened in web browser"
+                        # webbrowser.open returns False when no browser runs
+                        if webbrowser.open(f"file://{os.path.abspath(plot_file)}"):
+                            return (
+                                f"Plot saved as '{plot_file}' and opened in web browser"
+                            )
                     except Exception:
                         pass
 
                     # If nothing worked, just return the file location
                     return (
                         f"Plot saved as '{plot_file}'. "
-                        "To view: 'open {plot_file}' (macOS) or install "
+                        f"To view: 'open {plot_file}' (macOS) or install "
                         "imgcat/catimg for terminal viewing"
                     )
 
@@ -1114,10 +1229,16 @@ class TimeCopilot:
             # No retry here (pydantic-ai does not count the retries of a text
             # answer): the sentences with an unsupported number are removed.
             bad = _unsupported_numbers(answer, _sources(ctx))
-            if not bad:
-                return answer
-            note = DROPPED_NOTE.format(n=_count_dropped(answer, bad))
-            return _drop_sentences(answer, bad) + note
+            if bad:
+                note = DROPPED_NOTE.format(n=_count_dropped(answer, bad))
+                answer = _drop_sentences(answer, bad) + note
+            wrong = _mislabelled_sentences(
+                answer, getattr(self, "fcst_df", None), ctx.deps.target
+            )
+            if wrong:
+                note = MISLABELLED_NOTE.format(n=len(wrong))
+                answer = _drop_listed(answer, wrong) + note
+            return answer
 
         @self.forecasting_agent.system_prompt
         async def add_time_series(
@@ -1305,6 +1426,18 @@ class TimeCopilot:
                         "tools, or none."
                     )
                 setattr(output, field, _drop_sentences(text, bad))
+            for field in ("model_details", "forecast_analysis", "user_query_response"):
+                text = getattr(output, field) or ""
+                wrong = _mislabelled_sentences(text, fcst_df, ctx.deps.target)
+                if not wrong:
+                    continue
+                if not last_try:
+                    raise ModelRetry(
+                        f"{field} gives forecast numbers under the name of another "
+                        f"quantity: {' '.join(wrong)} In the forecast, the column "
+                        f"{model} is the variance, {model}-sigma the volatility."
+                    )
+                setattr(output, field, _drop_listed(text, wrong))
             return output
 
     # Tables filled by the tools during a run (see analyze).
@@ -1499,6 +1632,7 @@ class TimeCopilot:
         freq: str | None = None,
         h: int | None = None,
         models: list[str] | None = None,
+        design: Design | None = None,
     ) -> EstimationResult:
         """Estimate the models on all the data, without forecasting: the
         econometric reading of the target (coefficients with standard errors,
@@ -1517,6 +1651,8 @@ class TimeCopilot:
             models: Aliases of the models to estimate (default: all the
                 models of the target). Models without inference are named in
                 the notes.
+            design: Roles of the columns for the causal estimators
+                (treatment, instruments, cluster); see `Design`.
 
         Returns:
             EstimationResult: `table`, `text`, `notes` and `plot()`.
@@ -1531,12 +1667,14 @@ class TimeCopilot:
         if unknown:
             raise ValueError(f"Unknown models for target {name!r}: {unknown}")
         chosen = [available[a] for a in models] if models else list(available.values())
-        table, notes = spec.estimate(df, h, freq, chosen)
+        table, notes, residuals = spec.estimate(df, h, freq, chosen, design)
         return EstimationResult(
             target=name,
             table=table,
             text=_estimation.text(table, notes),
             notes=notes,
+            residuals=residuals,
+            data=df,
         )
 
     def analyze(

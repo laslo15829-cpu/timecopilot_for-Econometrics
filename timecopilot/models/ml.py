@@ -34,6 +34,7 @@ from mlforecast.lag_transforms import RollingMean
 from mlforecast.utils import PredictionIntervals
 from utilsforecast.losses import mse
 
+from .utils.design import Design
 from .utils.forecaster import (
     INFERENCE_COLUMNS,
     Forecaster,
@@ -63,7 +64,7 @@ def run_automlforecast_model(
         )
     if level is not None:
         raise ValueError(
-            f"Level is not supported for {alias}. " "Please use `quantiles` instead."
+            f"Level is not supported for {alias}. Please use `quantiles` instead."
         )
     qc = QuantileConverter(level=None, quantiles=quantiles)
     mf = AutoMLForecast(
@@ -103,7 +104,11 @@ class AutoMLImportance(Forecaster):
     """The mlforecast Auto model (AutoLightGBM, AutoRidge...)."""
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame:
         """Permutation importance of each feature (lags, rolling means,
         calendar) of the model tuned and fitted on all the data of each

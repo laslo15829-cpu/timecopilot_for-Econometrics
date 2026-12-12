@@ -148,10 +148,10 @@ def test_regressor_with_future_values():
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)  # no lag warning
         result = tc.analyze(train, h=H, freq="MS", seasonality=12, X_df=future)
-    beta = sarimax.fits_["s0"].params["x1"]
+    beta = sarimax.fits_["s0"].params["x"]
     assert abs(beta - 3) < 0.3
     assert "future values given by the user (X_df)" in result.output.model_comparison
-    assert "x1=" in result.output.model_details
+    assert "x=" in result.output.model_details
     assert "## Estimated model" in result.report and "s.e." in result.report
     actual = df[df["ds"] > train["ds"].max()]["y"].to_numpy()
     assert np.abs(result.fcst_df["SARIMAX"].to_numpy() - actual).mean() < 3

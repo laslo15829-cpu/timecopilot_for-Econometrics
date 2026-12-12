@@ -157,6 +157,11 @@ def test_default_models_are_frozen():
         "VAR",
         "VECM",
         "DynamicFactor",
+        "PanelFE",
+        "IV2SLS",
+        "OLSX",
+        "DoubleMLPLR",
+        "LinearDMLCATE",
     ]
 
 

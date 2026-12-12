@@ -15,7 +15,13 @@ from statsmodels.tsa.ardl import ARDL as SMARDL
 from timecopilot.agent import DEFAULT_MODELS, DEFAULT_VARIANCE_MODELS, TimeCopilot
 from timecopilot.evaluation import estimation, measures
 from timecopilot.models import foundation
-from timecopilot.models.econometrics import ARDL, SARIMAX, VAR
+from timecopilot.models.econometrics import (
+    ARDL,
+    SARIMAX,
+    VAR,
+    VECM,
+    UnobservedComponentsX,
+)
 from timecopilot.models.ml import AutoRidge
 from timecopilot.models.stats import GARCH, AutoARIMA
 from timecopilot.models.utils.forecaster import INFERENCE_COLUMNS, Forecaster
@@ -169,7 +175,7 @@ def test_regressor_is_contemporaneous_in_estimation():
     """Nothing is forecast: x enters as given (no lag by h), so its effect is
     recovered."""
     table = SARIMAX().estimate(_regression(), h=6, freq="MS")
-    x = table[table["term"] == "x1"].iloc[0]
+    x = table[table["term"] == "x"].iloc[0]
     assert abs(x["estimate"] - BETA) < 0.3 and x["pvalue"] < 0.01
 
 
@@ -202,7 +208,7 @@ def test_ml_importance_has_no_pvalue():
 
 
 def test_models_without_inference_are_named():
-    table, notes = estimation.estimate_models(
+    table, notes, _ = estimation.estimate_models(
         _regression(), 6, "MS", [AutoARIMA(), ARDL(), VAR()]
     )
     assert set(table["model"]) == {"ARDL"}
@@ -218,8 +224,7 @@ def test_estimate_end_to_end_mean_and_variance():
     tc = TimeCopilot(llm=TestModel())
     res = tc.estimate(_regression(), models=["SARIMAX", "ARDL", "AutoARIMA"])
     assert res.target == "mean"
-    assert "x1 = " in res.text and "No inference: AutoARIMA" in res.text
-    assert "Exogenous regressors, in this order" in res.text
+    assert "x = " in res.text and "No inference: AutoARIMA" in res.text
     fig = res.plot()
     assert len(fig.axes) == 2
     var = tc.estimate(_returns(), target="variance", models=["GARCH", "EWMA"])
@@ -239,6 +244,70 @@ def test_every_number_of_the_text_is_in_the_table():
 
 
 def test_no_estimate_at_all_gives_an_empty_table_and_the_notes():
-    table, notes = estimation.estimate_models(_regression(), 1, "MS", [AutoARIMA()])
+    table, notes, _ = estimation.estimate_models(_regression(), 1, "MS", [AutoARIMA()])
     assert table.empty and list(table.columns) == ["model", *INFERENCE_COLUMNS]
     assert "No inference: AutoARIMA" in estimation.text(table, notes)
+
+
+def test_regressors_keep_their_column_names():
+    """statsmodels names regressors by position (x1, beta.x1, x0.L0): the
+    table uses the column names instead."""
+    df = _regression()
+    for model, prefix in [(SARIMAX(), ""), (UnobservedComponentsX(), "beta.")]:
+        terms = set(model.estimate(df, h=6, freq="MS")["term"])
+        assert f"{prefix}x" in terms and f"{prefix}x1" not in terms
+    terms = set(ARDL().estimate(df, h=6, freq="MS")["term"])
+    assert not any(t.startswith("x0.") for t in terms)
+    assert any(t.startswith("x.L") for t in terms)
+
+
+def test_ardl_long_run_multiplier_matches_statsmodels_uecm():
+    from statsmodels.tsa.ardl import UECM
+
+    df = _regression()
+    model = ARDL()
+    model.specification = {"lags": 1, "order": {0: 1}}
+    table = model.estimate(df, h=6, freq="MS")
+    ref = SMARDL(df["y"].to_numpy(), 1, df[["x"]].to_numpy(), {0: 1}, trend="c")
+    uecm = UECM.from_ardl(ref).fit()
+    row = table[table["term"] == "long_run.x"].iloc[0]
+    assert row["estimate"] == pytest.approx(-uecm.ci_params[2])
+    assert row["std_error"] == pytest.approx(uecm.ci_bse[2])
+    # a regressor without lag: statsmodels' UECM does not apply, none given
+    model.specification = {"lags": 1, "order": {0: 0}}
+    table = model.estimate(df, h=6, freq="MS")
+    assert not table["term"].str.startswith("long_run.").any()
+
+
+def test_robust_pvalues_are_diagnostic_rows():
+    df = _regression()
+    table = SARIMAX().estimate(df, h=6, freq="MS")
+    robust = table[table["term"] == "x: robust"].iloc[0]
+    assert robust["kind"] == "diagnostic" and 0 <= robust["pvalue"] <= 1
+    table = ARDL().estimate(df, h=6, freq="MS")
+    assert (table["term"].str.endswith(": robust")).sum() >= 2
+
+
+def test_vecm_reports_constant_and_cointegrating_vector():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=N).cumsum()
+    ds = pd.date_range("2000-01-01", periods=N, freq="MS")
+    df = pd.concat(
+        [
+            pd.DataFrame({"unique_id": "a", "ds": ds, "y": x + rng.normal(size=N)}),
+            pd.DataFrame({"unique_id": "b", "ds": ds, "y": x}),
+        ],
+        ignore_index=True,
+    )
+    table = VECM().estimate(df, h=6, freq="MS")
+    terms = set(table["term"])
+    assert any(t.endswith(": const") for t in terms)
+    assert any(t.startswith("ec1: beta.") for t in terms)
+
+
+def test_academic_table_warns_that_aic_is_not_comparable_across_samples():
+    df = _regression()
+    table, _, _ = estimation.estimate_models(df, 6, "MS", [SARIMAX(), ARDL()])
+    out = estimation.academic_table(table, df)
+    assert "levels and in differences" in out.attrs["note"]
+    assert "[" in out.loc["x", "SARIMAX"]

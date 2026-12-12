@@ -130,3 +130,27 @@ def test_estimate_adds_residual_tests_and_their_plot():
     assert "residual tests: " in res.text and "no ARCH effect" in res.text
     fig = res.plot_residuals("GARCH")
     assert len(fig.axes) == 3
+
+
+def test_error_tests_match_a_hac_regression():
+    import statsmodels.api as sm
+
+    from timecopilot.evaluation import measures
+
+    rng = np.random.default_rng(4)
+    f = rng.normal(size=200)
+    y = 0.3 + f + rng.normal(size=200)
+    out = measures.error_tests(y, f, h=3)
+    hac = sm.OLS(y - f, np.ones(200)).fit(cov_type="HAC", cov_kwds={"maxlags": 2})
+    assert out["bias_pvalue"] == pytest.approx(hac.pvalues[0])
+    assert out["mincer_zarnowitz_pvalue"] < 0.05
+    assert np.isnan(measures.error_tests(y, np.zeros(200))["mincer_zarnowitz_pvalue"])
+
+
+def test_variance_error_tests_see_a_wrong_scale():
+    from timecopilot.evaluation import measures
+
+    r = np.random.default_rng(5).normal(size=500)
+    good = measures.variance_error_tests(r, np.ones(500))
+    bad = measures.variance_error_tests(r, np.full(500, 2.0))
+    assert good["z2_mean_pvalue"] > 0.05 > bad["z2_mean_pvalue"]

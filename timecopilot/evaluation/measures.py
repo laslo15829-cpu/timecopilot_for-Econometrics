@@ -484,3 +484,78 @@ RESIDUAL_NULLS = {
     "cusum": "stable coefficients",
 }
 """Null hypothesis of each residual test, for the text."""
+
+
+# --- out-of-sample forecast errors -------------------------------------------
+
+
+def _mincer_zarnowitz(y: np.ndarray, f: np.ndarray, lags: int) -> float:
+    """p-value of a = 0 and b = 1 in y = a + b * f (Newey-West standard
+    errors); nan when the forecast does not vary (a constant forecast, e.g.
+    ConstantVariance or ZeroModel, leaves b unidentified)."""
+    if np.ptp(f) == 0:
+        return float("nan")
+    mz = _hac_ols(y, np.column_stack([np.ones(len(f)), f]), lags)
+    return float(mz.wald_test((np.eye(2), np.array([0.0, 1.0])), scalar=True).pvalue)
+
+
+def _hac_ols(y: np.ndarray, X: np.ndarray, lags: int):
+    """OLS with Newey-West (HAC) standard errors (statsmodels)."""
+    import statsmodels.api as sm
+
+    return sm.OLS(y, X).fit(cov_type="HAC", cov_kwds={"maxlags": max(lags, 1)})
+
+
+def error_tests(y, forecast, h: int = 1) -> dict[str, float]:
+    """Tests of out-of-sample forecasts of the mean, with Newey-West standard
+    errors over h - 1 lags (the errors of an h-step forecast overlap):
+
+    - bias: mean error, and the p-value of "the mean error is 0";
+    - mincer_zarnowitz: p-value of the joint test a = 0 and b = 1 in
+      y = a + b * forecast + e (Mincer and Zarnowitz, 1969): an efficient
+      forecast is neither biased nor too timid nor too bold."""
+    y = np.asarray(y, dtype=float)
+    f = np.asarray(forecast, dtype=float)
+    keep = np.isfinite(y) & np.isfinite(f)
+    y, f = y[keep], f[keep]
+    e = y - f
+    bias = _hac_ols(e, np.ones((len(e), 1)), h - 1)
+    return {
+        "bias": float(e.mean()),
+        "bias_pvalue": float(bias.pvalues[0]),
+        "mincer_zarnowitz_pvalue": _mincer_zarnowitz(y, f, h - 1),
+    }
+
+
+def variance_error_tests(returns, variance, lags: int = RESIDUAL_LAGS) -> dict:
+    """Calibration tests of one-step-ahead variance forecasts on the realized
+    returns:
+
+    - z2_mean: mean of the squared standardized returns r^2 / variance, 1 for
+      a well-scaled forecast, and the p-value of "it is 1" (Newey-West);
+    - ljungbox_z2: p-value of "no autocorrelation of r^2 / variance" (the
+      forecast left no volatility clustering).
+
+    No Mincer-Zarnowitz regression of r^2 on the variance: with daily
+    squared returns as the proxy and fat tails it rejects a correct model
+    about one time in eight at 5% (simulation in the PR 12 guide)."""
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+
+    r = np.asarray(returns, dtype=float)
+    v = np.asarray(variance, dtype=float)
+    keep = np.isfinite(r) & np.isfinite(v) & (v > 0)
+    r, v = r[keep], v[keep]
+    z2 = r**2 / v
+    scale = _hac_ols(z2 - 1.0, np.ones((len(z2), 1)), lags)
+    lb = acorr_ljungbox(z2, lags=[max(1, min(lags, len(z2) // 5))])
+    return {
+        "z2_mean": float(z2.mean()),
+        "z2_mean_pvalue": float(scale.pvalues[0]),
+        "ljungbox_z2_pvalue": float(lb["lb_pvalue"].iloc[0]),
+    }
+
+
+def error_table(cv_df: pd.DataFrame, models, tests) -> pd.DataFrame:
+    """`tests(y, forecast)` (error_tests or variance_error_tests) applied to
+    the forecasts of every model of the comparison, one row per model."""
+    return pd.DataFrame([{"model": m, **tests(cv_df["y"], cv_df[m])} for m in models])

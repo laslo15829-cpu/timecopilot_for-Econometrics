@@ -72,7 +72,7 @@ class Forecaster(_Forecaster):
     """Forecast targets this model can handle (e.g. `"mean"` for the level of
     the series). Used to pick the models that fit the requested target."""
 
-    selects_specification: ClassVar[bool] = False
+    selects_specification: bool = False
     """True for the Auto models, which choose a specification (ARIMA order,
     ETS components...) before estimating it: see `fixed_specification`."""
 

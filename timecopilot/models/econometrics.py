@@ -8,6 +8,7 @@ estimated parameters, standard errors and p-values of each series in `fits_`.
 
 import copy
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -43,6 +44,14 @@ def _statistics(res) -> dict[str, float]:
         if value is not None and np.isfinite(float(value)):
             out[name] = float(value)
     return out
+
+
+def _chosen(specification: dict[str, Any] | None) -> dict[str, Any]:
+    """The specification of a model, once `fixed_specification` has chosen
+    it. RuntimeError before (a model is never estimated without one)."""
+    if specification is None:
+        raise RuntimeError("The specification has not been chosen yet.")
+    return specification
 
 
 def schwert_lags(n: int) -> int:
@@ -81,6 +90,10 @@ class EconometricForecaster(Forecaster):
     supported_targets = frozenset({"mean"})
     selects_specification = True
     exogenous = True
+    season_length: int | None = None
+    specification: dict[str, Any] | None = None
+    """The chosen orders or lags; None until `fixed_specification`."""
+    fits_: dict[Any, EconometricFit]
 
     def _choose(self, y: np.ndarray, X: np.ndarray | None) -> dict:
         raise NotImplementedError
@@ -123,7 +136,7 @@ class EconometricForecaster(Forecaster):
         for uid, s in df.groupby("unique_id", sort=False):
             X_future = (
                 X_df.loc[X_df["unique_id"] == uid, cols].to_numpy(dtype=float)
-                if cols
+                if X_df is not None and cols
                 else None
             )
             model, res = self._fit_series(uid, s, freq, cols)
@@ -159,7 +172,7 @@ class EconometricForecaster(Forecaster):
         names = _param_names(res)
         resid = _residuals(res)
         self.fits_[uid] = EconometricFit(
-            specification=model.specification,
+            specification=_chosen(model.specification),
             params=dict(zip(names, map(float, res.params), strict=True)),
             std_errors=dict(zip(names, map(float, res.bse), strict=True)),
             pvalues=dict(zip(names, map(float, res.pvalues), strict=True)),
@@ -219,7 +232,8 @@ class SARIMAX(EconometricForecaster):
     def _choose(self, y, X):
         from statsforecast.models import AutoARIMA
 
-        fit = AutoARIMA(season_length=self.season_length).fit(y, X)
+        m = self.season_length if self.season_length is not None else 1
+        fit = AutoARIMA(season_length=m).fit(y, X)
         p, q, P, Q, s, d, D = fit.model_["arma"]
         coef = fit.model_["coef"]
         trend = "c" if "intercept" in coef else "t" if "drift" in coef else "n"
@@ -232,7 +246,7 @@ class SARIMAX(EconometricForecaster):
     def _fit(self, y, X):
         from statsmodels.tsa.statespace.sarimax import SARIMAX as _SARIMAX
 
-        return _SARIMAX(y, exog=X, **self.specification).fit(disp=False)
+        return _SARIMAX(y, exog=X, **_chosen(self.specification)).fit(disp=False)
 
 
 class ARDL(EconometricForecaster):
@@ -262,7 +276,7 @@ class ARDL(EconometricForecaster):
     def _fit(self, y, X):
         from statsmodels.tsa.ardl import ARDL as _ARDL
 
-        spec = self.specification
+        spec = _chosen(self.specification)
         order = spec["order"] if X is not None else None
         return _ARDL(y, spec["lags"], X, order, trend="c").fit()
 
@@ -290,7 +304,9 @@ class UnobservedComponentsX(EconometricForecaster):
     def _fit(self, y, X):
         from statsmodels.tsa.statespace.structural import UnobservedComponents
 
-        return UnobservedComponents(y, exog=X, **self.specification).fit(disp=False)
+        return UnobservedComponents(y, exog=X, **_chosen(self.specification)).fit(
+            disp=False
+        )
 
 
 # --- Multivariate models ----------------------------------------------------
@@ -375,6 +391,9 @@ class MultivariateForecaster(Forecaster):
     selects_specification = True
     multivariate = True
     exogenous = True
+    specification: dict[str, Any] | None = None
+    """The chosen orders, lags or rank; None until `fixed_specification`."""
+    fits_: dict[str, MultivariateFit]
 
     def _choose(self, Y: pd.DataFrame, X: pd.DataFrame | None) -> dict:
         raise NotImplementedError
@@ -515,7 +534,7 @@ class VAR(MultivariateForecaster):
     def _fit(self, Y, X):
         from statsmodels.tsa.api import VAR as _VAR
 
-        return _VAR(Y, exog=X).fit(self.specification["lags"], trend="c")
+        return _VAR(Y, exog=X).fit(_chosen(self.specification)["lags"], trend="c")
 
     def _predict(self, res, h, X_future):
         p = res.k_ar
@@ -555,7 +574,7 @@ class VECM(MultivariateForecaster):
     def _fit(self, Y, X):
         from statsmodels.tsa.vector_ar.vecm import VECM as _VECM
 
-        return _VECM(Y, exog=X, deterministic="co", **self.specification).fit()
+        return _VECM(Y, exog=X, deterministic="co", **_chosen(self.specification)).fit()
 
     def _predict(self, res, h, X_future):
         mean, lo, hi = res.predict(h, alpha=0.05, exog_fc=X_future)
@@ -579,7 +598,7 @@ class VECM(MultivariateForecaster):
                 res.pvalues_alpha,
             )
         ]
-        if self.specification["k_ar_diff"]:
+        if _chosen(self.specification)["k_ar_diff"]:
             blocks.append(
                 (
                     [
@@ -601,7 +620,7 @@ class VECM(MultivariateForecaster):
                         float(p[i, j]),
                     )
         johansen = select_coint_rank(
-            Y, 0, self.specification["k_ar_diff"], method="trace", signif=0.05
+            Y, 0, _chosen(self.specification)["k_ar_diff"], method="trace", signif=0.05
         )
         trace = ", ".join(
             f"r<={r}: {stat:.2f} (5% c.v. {cv:.2f})"
@@ -610,7 +629,9 @@ class VECM(MultivariateForecaster):
             )
         )
         white = res.test_whiteness(
-            nlags=max(schwert_lags(len(Y)), self.specification["k_ar_diff"] + 2)
+            nlags=max(
+                schwert_lags(len(Y)), _chosen(self.specification)["k_ar_diff"] + 2
+            )
         )
         return MultivariateFit(
             params=params,
@@ -664,7 +685,7 @@ class VARMA(_StateSpaceMultivariate):
     def _fit(self, Y, X):
         from statsmodels.tsa.statespace.varmax import VARMAX
 
-        return VARMAX(Y, exog=X, trend="c", **self.specification).fit(
+        return VARMAX(Y, exog=X, trend="c", **_chosen(self.specification)).fit(
             disp=False, maxiter=200
         )
 
@@ -690,7 +711,7 @@ class DynamicFactor(_StateSpaceMultivariate):
 
         self._center, self._scale = Y.mean().to_numpy(), Y.std().to_numpy()
         Z = (Y - self._center) / self._scale
-        return _DynamicFactor(Z, exog=X, **self.specification).fit(disp=False)
+        return _DynamicFactor(Z, exog=X, **_chosen(self.specification)).fit(disp=False)
 
     def _predict(self, res, h, X_future):
         mean, se = super()._predict(res, h, X_future)

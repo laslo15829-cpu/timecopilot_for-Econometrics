@@ -1,6 +1,8 @@
 import os
+from collections.abc import Callable
 from itertools import product
 from multiprocessing import current_process
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -87,7 +89,8 @@ def run_statsforecast_model(
     fcst_df = sf.forecast(df=df, h=h, level=qc.level, X_df=X_df)
     fcst_df = qc.maybe_convert_level_to_quantiles(
         df=fcst_df,
-        models=[model.alias],
+        # statsforecast's _TS base does not declare alias; every model sets it.
+        models=[model.alias],  # type: ignore[attr-defined]
     )
     return fcst_df
 
@@ -890,7 +893,13 @@ VOL_SPECS = {
 }
 
 
-def _forecast_method(vol: str, power: float, h: int, method: str) -> str:
+ForecastMethod = Literal["analytic", "simulation", "bootstrap"]
+"""The forecast methods of arch's ARCHModelResult.forecast."""
+
+
+def _forecast_method(
+    vol: str, power: float, h: int, method: ForecastMethod
+) -> ForecastMethod:
     """arch has no analytic forecast beyond one step for these processes."""
     if h > 1 and method == "analytic" and (vol in ("EGARCH", "APARCH") or power != 2):
         return "simulation"
@@ -954,7 +963,7 @@ class GARCH(VolatilityForecaster):
         q: int = 1,
         power=2.0,
         dist: str = "t",
-        method: str = "analytic",
+        method: ForecastMethod = "analytic",
         simulations: int = 1000,
         alias: str = "GARCH",
     ):
@@ -1118,7 +1127,12 @@ class GARCHInMean(VolatilityForecaster):
 
     supported_targets = frozenset({"variance"})
 
-    def __init__(self, form: str = "var", dist: str = "t", alias: str = "GARCHInMean"):
+    def __init__(
+        self,
+        form: Literal["var", "vol", "log"] = "var",
+        dist: str = "t",
+        alias: str = "GARCHInMean",
+    ):
         """
         Args:
             form (str): "var" (kappa * sigma**2), "vol" (kappa * sigma) or
@@ -1144,14 +1158,17 @@ class GARCHInMean(VolatilityForecaster):
         n_mean = model.num_params
         vol_params = res.params.iloc[n_mean : n_mean + vol.num_params].to_numpy()
         resid = np.asarray(res.resid)
-        variance = vol.forecast(
+        forecasts = vol.forecast(
             vol_params,
             resid,
             vol.backcast(resid),
             vol.variance_bounds(resid),
             start=len(y) - 1,
             horizon=h,
-        ).forecasts[-1]
+        ).forecasts
+        if forecasts is None:  # arch types it Optional; it is set for start >= 0
+            raise RuntimeError(f"{self.alias}: arch returned no variance forecast")
+        variance = forecasts[-1]
         premium = {"var": variance, "vol": np.sqrt(variance), "log": np.log(variance)}
         mean = res.params["Const"] + res.params["kappa"] * premium[self.form]
         params = {k: float(v) for k, v in res.params.items()}
@@ -1165,8 +1182,10 @@ class GARCHInMean(VolatilityForecaster):
         return variance
 
 
-# arch distribution class of each `dist` name of arch_model.
-_ARCH_DISTS = {
+# arch distribution class of each `dist` name of arch_model. Typed as
+# constructors: the dict's inferred value type would be the abstract base
+# Distribution, which mypy refuses to instantiate.
+_ARCH_DISTS: dict[str, Callable[[], arch_univariate.Distribution]] = {
     "normal": arch_univariate.Normal,
     "t": arch_univariate.StudentsT,
     "skewt": arch_univariate.SkewStudent,
@@ -1394,7 +1413,13 @@ class AutoGARCH(VolatilityForecaster):
         for vol, p, q, dist in grid:
             if vol == "FIGARCH" and (p > 1 or q > 1):
                 continue  # arch: FIGARCH takes p and q in {0, 1}
-            spec = {"mean": self.mean, **VOL_SPECS[vol], "p": p, "q": q, "dist": dist}
+            spec: dict[str, Any] = {
+                "mean": self.mean,
+                **VOL_SPECS[vol],
+                "p": p,
+                "q": q,
+                "dist": dist,
+            }
             try:
                 res = arch_model(y, rescale=False, **spec).fit(
                     disp="off", show_warning=False
@@ -1944,7 +1969,7 @@ class FixedSpecification(Forecaster):
 
     def __init__(self, model: StatsForecastModel, specification: dict):
         self.model = model
-        self.alias = model.alias
+        self.alias = model.alias  # type: ignore[attr-defined]  # see above
         self.specification = specification
         """What was chosen (e.g. {"order": (1, 1, 1), ...}), for the report."""
 

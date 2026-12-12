@@ -120,7 +120,7 @@ class ExperimentDatasetParser:
     Agent that parses the dataset parameters from the user's query and df.
     """
 
-    parser_agent: Agent
+    parser_agent: Agent[None, DatasetParams]
 
     def __init__(self, **kwargs):
         self.system_prompt = """

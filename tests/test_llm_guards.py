@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from utilsforecast.data import generate_series
@@ -97,7 +98,7 @@ def _ask(tc, answers):
     from pydantic_ai.messages import ModelResponse, SystemPromptPart, TextPart
     from pydantic_ai.models.function import FunctionModel
 
-    seen = {"calls": 0}
+    seen: dict[str, Any] = {"calls": 0}
 
     def llm(messages, info):
         seen["prompt"] = "\n".join(

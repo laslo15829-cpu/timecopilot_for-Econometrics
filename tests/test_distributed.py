@@ -1,6 +1,5 @@
 """Tests for distributed DataFrame support in TimeCopilotForecaster."""
 
-
 import pandas as pd
 import pytest
 from utilsforecast.data import generate_series
@@ -155,7 +154,7 @@ def test_forecast_spark(simple_models, spark_df):
     from pyspark.sql import DataFrame as SparkDataFrame
 
     assert isinstance(result, SparkDataFrame)
-    result_pd = result.toPandas()
+    result_pd: pd.DataFrame = result.toPandas()
     assert len(result_pd) == 2 * 3
     for model in simple_models:
         assert model.alias in result_pd.columns
@@ -170,7 +169,7 @@ def test_cross_validation_spark(simple_models, spark_df):
     from pyspark.sql import DataFrame as SparkDataFrame
 
     assert isinstance(result, SparkDataFrame)
-    result_pd = result.toPandas()
+    result_pd: pd.DataFrame = result.toPandas()
     assert "cutoff" in result_pd.columns
     for model in simple_models:
         assert model.alias in result_pd.columns
@@ -493,7 +492,7 @@ def test_forecast_spark_with_num_partitions(simple_models, spark_df):
     from pyspark.sql import DataFrame as SparkDataFrame
 
     assert isinstance(result, SparkDataFrame)
-    result_pd = result.toPandas()
+    result_pd: pd.DataFrame = result.toPandas()
     assert len(result_pd) == 2 * 3
 
 

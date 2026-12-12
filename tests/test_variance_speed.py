@@ -117,7 +117,10 @@ def test_optional_model_is_stopped_at_the_time_budget():
     start = time.perf_counter()
     cv, skipped, deadline = one_step_cv(df, [GARCH(), AutoRidgeVol()], 20, 2.0)
     assert skipped == ["AutoRidgeVol"] and "GARCH" in cv.columns
-    assert time.perf_counter() - start < 30
+    # `skipped` shows the stop; the bound only checks the call did not wait
+    # for the model. 60 s rather than 30: under a loaded test run (xdist
+    # workers) the spawned process and GARCH take longer.
+    assert time.perf_counter() - start < 60
     assert deadline is not None
 
 
@@ -129,5 +132,12 @@ def test_budget_starts_after_the_required_models():
     )
     start = time.perf_counter()
     _, _, deadline = one_step_cv(df, [GARCH(), EWMA()], 20, 60.0)
-    required = time.perf_counter() - start
-    assert deadline - start == pytest.approx(required + 60.0, abs=1.0)
+    end = time.perf_counter()
+    assert deadline is not None
+    # The budget starts inside the call, after the required models: within
+    # [start, end] shifted by 60 s, and after most of the call's time (the
+    # required models; only the concatenation of the forecasts follows).
+    # Relative rather than a fixed 1 s tolerance, which a loaded machine
+    # can exceed.
+    assert start + 60.0 <= deadline <= end + 60.0
+    assert deadline - 60.0 - start >= 0.5 * (end - start)

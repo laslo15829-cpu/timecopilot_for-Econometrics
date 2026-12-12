@@ -149,11 +149,13 @@ def test_econometric_estimate_matches_statsmodels():
     table = ARDL().estimate(df, h=6, freq="MS")
     assert list(table.columns) == INFERENCE_COLUMNS
     spec = ARDL().fixed_specification(df["y"].to_numpy(), "MS", df[["x"]].to_numpy())
+    chosen = spec.specification
+    assert chosen is not None
     ref = SMARDL(
         df["y"].to_numpy(),
-        spec.specification["lags"],
+        chosen["lags"],
         df[["x"]].to_numpy(),
-        spec.specification["order"],
+        chosen["order"],
         trend="c",
     ).fit()
     coef = table[table["kind"] == "coefficient"].set_index("term")
@@ -177,7 +179,9 @@ def test_multivariate_estimate_matches_statsmodels_var():
     df = _pair()
     table = VAR().estimate(df, h=6, freq="MS")
     wide = df.pivot(index="ds", columns="unique_id", values="y")
-    lags = VAR().fixed_specification(wide, "MS").specification["lags"]
+    chosen = VAR().fixed_specification(wide, "MS").specification
+    assert chosen is not None
+    lags = chosen["lags"]
     ref = SMVAR(wide).fit(lags, trend="c")
     coef = table[table["kind"] == "coefficient"].set_index("term")["estimate"]
     assert coef["a: L1.b"] == pytest.approx(ref.params.loc["L1.b", "a"])
@@ -186,6 +190,7 @@ def test_multivariate_estimate_matches_statsmodels_var():
 def test_variance_estimate_matches_arch():
     df = _returns()
     table = GARCH().estimate(df, h=1, freq="B")
+    assert table is not None
     coef = table[table["kind"] == "coefficient"].set_index("term")
     ref = arch_model(df["y"].to_numpy(), mean="Zero", dist="t").fit(disp="off")
     for term in ("omega", "alpha[1]", "beta[1]"):

@@ -94,7 +94,7 @@ def dm_summary(
 
     losses = qlike_losses(cv_df, models) if losses is None else losses
     scores = {m: float(eval_df[m].iloc[0]) for m in models}
-    ranked = sorted(scores, key=scores.get)
+    ranked = sorted(scores, key=scores.__getitem__)
     best = ranked[0]
     # dm_test applies loss(actual, forecast) to each point: with the losses
     # already computed, the "forecasts" are the losses and loss() returns them.

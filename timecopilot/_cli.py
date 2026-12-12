@@ -237,19 +237,21 @@ Ready to dive into your data? Just tell me what you'd like to explore! 🚀
                         ),
                         self._capture_prints(),
                     ):
-                        result = await self.agent.analyze(
+                        analysis = await self.agent.analyze(
                             df=file_path, query=user_input
                         )
 
                     # Display conversational summary
-                    selected_model = getattr(result.output, "selected_model", "Unknown")
+                    selected_model = getattr(
+                        analysis.output, "selected_model", "Unknown"
+                    )
                     horizon = (
-                        len(getattr(result, "fcst_df", []))
-                        if hasattr(result, "fcst_df")
+                        len(getattr(analysis, "fcst_df", []))
+                        if hasattr(analysis, "fcst_df")
                         else 0
                     )
                     beats_naive = getattr(
-                        result.output, "is_better_than_seasonal_naive", False
+                        analysis.output, "is_better_than_seasonal_naive", False
                     )
                     performance_msg = (
                         "performing well" if beats_naive else "needs improvement"
@@ -270,19 +272,19 @@ Ready to dive into your data? Just tell me what you'd like to explore! 🚀
 
                     # Check for anomalies
                     if (
-                        hasattr(result, "anomalies_df")
-                        and result.anomalies_df is not None
+                        hasattr(analysis, "anomalies_df")
+                        and analysis.anomalies_df is not None
                     ):
                         anomaly_cols = [
                             col
-                            for col in result.anomalies_df.columns
+                            for col in analysis.anomalies_df.columns
                             if col.endswith("-anomaly")
                         ]
                         total_anomalies = sum(
-                            result.anomalies_df[col].sum() for col in anomaly_cols
+                            analysis.anomalies_df[col].sum() for col in anomaly_cols
                         )
                         if total_anomalies > 0:
-                            total_points = len(result.anomalies_df)
+                            total_points = len(analysis.anomalies_df)
                             anomaly_rate = (total_anomalies / total_points) * 100
                             self.console.print(
                                 f"[red]Found {total_anomalies} anomalies "
@@ -293,7 +295,7 @@ Ready to dive into your data? Just tell me what you'd like to explore! 🚀
                                 "monitoring as well as forecasting.[/dim yellow]"
                             )
                     # User response
-                    user_response = result.output.user_query_response
+                    user_response = analysis.output.user_query_response
                     if user_response:
                         response_panel = Panel(
                             user_response,

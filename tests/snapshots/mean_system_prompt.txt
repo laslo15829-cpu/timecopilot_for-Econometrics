@@ -9,7 +9,7 @@
 
         2. cross_validation_tool: Performs cross-validation for one or more models.
         Takes a list of model names and returns their cross-validation results.
-        Available models are: ADIDA, AutoARIMA, AutoCES, AutoETS, CrostonClassic, DynamicOptimizedTheta, HistoricAverage, IMAPA, SeasonalNaive, Theta, ZeroModel, Prophet
+        Available models are: ADIDA, AutoARIMA, AutoCES, AutoETS, CrostonClassic, DynamicOptimizedTheta, HistoricAverage, IMAPA, SeasonalNaive, Theta, ZeroModel, Prophet, SARIMAX, ARDL, UnobservedComponentsX, VAR, VECM, DynamicFactor
 
         3. forecast_tool: Generates forecasts using a selected model.
         Takes a model name and returns forecasted values.

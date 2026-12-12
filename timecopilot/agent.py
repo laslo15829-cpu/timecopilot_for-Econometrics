@@ -34,10 +34,19 @@ from tsfeatures import (
 )
 from tsfeatures.tsfeatures import _get_feats
 
-from .evaluation import TARGETS, get_target
+from .evaluation import TARGETS, EstimationResult, get_target
+from .evaluation import estimation as _estimation
 from .forecaster import Forecaster
 from .models import foundation
 from .models.adapters.sktime import SKTimeAdapter
+from .models.econometrics import (
+    ARDL,
+    SARIMAX,
+    VAR,
+    VECM,
+    DynamicFactor,
+    UnobservedComponentsX,
+)
 from .models.ml import (
     AutoCatboostVol,
     AutoElasticNetVol,
@@ -59,12 +68,14 @@ from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
     APARCH,
+    ARGARCH,
     EGARCH,
     EWMA,
     FIGARCH,
     GARCH,
     GJRGARCH,
     HARCH,
+    HARGARCH,
     IMAPA,
     TARCH,
     AutoARIMA,
@@ -78,6 +89,7 @@ from .models.stats import (
     CrostonClassic,
     DynamicOptimizedTheta,
     DynamicOptimizedThetaVol,
+    GARCHInMean,
     HistoricAverage,
     MIDASHyperbolic,
     RiskMetrics2006,
@@ -87,6 +99,7 @@ from .models.stats import (
     ThetaVol,
     ZeroModel,
 )
+from .models.utils.forecaster import maybe_infer_freq
 from .utils.experiment_handler import (
     ExperimentDataset,
     ExperimentDatasetParser,
@@ -106,6 +119,15 @@ DEFAULT_MODELS: list[Forecaster] = [
     Theta(),
     ZeroModel(),
     Prophet(),
+    # econometric models of the level, with exogenous regressors (statsmodels)
+    SARIMAX(),
+    ARDL(),
+    UnobservedComponentsX(),
+    # multivariate models: the series of a panel jointly (left out with one
+    # series); VARMA is not compared by default (slow, often not identified)
+    VAR(),
+    VECM(),
+    DynamicFactor(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
@@ -117,6 +139,9 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     APARCH(),
     FIGARCH(),
     AutoGARCH(),
+    ARGARCH(),
+    HARGARCH(),
+    GARCHInMean(),
     HARCH(),
     MIDASHyperbolic(),
     RiskMetrics2006(),
@@ -754,7 +779,7 @@ class TimeCopilot:
         - plot_tool(plot_type="forecast"): Shows forecast vs actual values
         - plot_tool(plot_type="series"): Shows the raw time series data  
         - plot_tool(plot_type="anomalies"): Shows detected anomalies highlighted
-        - plot_tool(plot_type="both"): Shows both forecasts and anomalies in subplots
+        - plot_tool(plot_type="both"): Forecast with the anomalies marked
         - plot_tool(plot_type="raw"): Alternative to "series" for raw data
 
         The plot tool automatically handles different environments (tmux, terminal, 
@@ -977,8 +1002,9 @@ class TimeCopilot:
                             plt.show()
                         return "Anomaly plot generated and displayed."
 
-                elif plot_type == "forecast" and hasattr(self, "fcst_df"):
-                    # Plot forecast results
+                elif plot_type in ("forecast", "both") and hasattr(self, "fcst_df"):
+                    # Forecast of the target, with the anomalies marked when the
+                    # anomaly step ran (the target's own plot draws both)
                     if models is None:
                         # Use all available models in forecast
                         model_cols = [
@@ -1013,62 +1039,6 @@ class TimeCopilot:
                         return (
                             f"Forecast plot generated and displayed for models: "
                             f"{', '.join(models)}."
-                        )
-
-                elif plot_type == "both":
-                    # Plot both forecasts and anomalies if available
-                    if hasattr(self, "fcst_df") and hasattr(self, "anomalies_df"):
-                        # Create subplots for both
-                        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))
-
-                        # Plot forecasts
-                        if models is None:
-                            model_cols = [
-                                col
-                                for col in self.fcst_df.columns
-                                if col not in ["unique_id", "ds"] and "-" not in col
-                            ]
-                            models = model_cols
-
-                        # Plot forecasts in first subplot
-                        Forecaster.plot(
-                            df=ctx.deps.df,
-                            forecasts_df=self.fcst_df,
-                            models=models,
-                            engine="matplotlib",
-                            max_ids=3,
-                            ax=ax1,
-                        )
-                        ax1.set_title("Forecasts")
-
-                        # Plot anomalies in second subplot
-                        Forecaster.plot(
-                            df=ctx.deps.df,
-                            forecasts_df=self.anomalies_df,
-                            plot_anomalies=True,
-                            engine="matplotlib",
-                            max_ids=3,
-                            ax=ax2,
-                        )
-                        ax2.set_title("Anomaly Detection")
-
-                        plt.tight_layout()
-
-                        if save_and_display:
-                            plot_file = "timecopilot_combined.png"
-                            fig.savefig(plot_file, dpi=300, bbox_inches="tight")
-                            plt.close(fig)
-                            return try_display_plot(plot_file)
-                        else:
-                            plt.show()
-                            return (
-                                "Combined forecast and anomaly plots "
-                                "generated and displayed."
-                            )
-                    else:
-                        return (
-                            "Error: Need both forecast and anomaly data "
-                            "for 'both' plot type."
                         )
 
                 else:
@@ -1156,9 +1126,10 @@ class TimeCopilot:
             history = get_target(ctx.deps.target).history(ctx.deps)
             features_dfs = []
             for uid in history["unique_id"].unique():
+                # one series at a time: _get_feats reads every row it is given
                 features_df_uid = _get_feats(
                     index=uid,
-                    ts=history,
+                    ts=history[history["unique_id"] == uid],
                     features=callable_features,
                     freq=ctx.deps.seasonality,
                 )
@@ -1215,6 +1186,7 @@ class TimeCopilot:
                 models = [*models, spec.baseline]  # the baseline is always measured
             callable_models = self._pick_models(ctx.deps.target, models)
             self.eval_df, self.cv_df, note = spec.compare(ctx.deps, callable_models)
+            self.compare_note = note
             # models skipped by the time budget have no column
             models = [m for m in models if m in self.eval_df.columns]
             self.eval_forecasters = models
@@ -1237,6 +1209,7 @@ class TimeCopilot:
             spec = get_target(ctx.deps.target)
             (callable_model,) = self._pick_models(ctx.deps.target, [model])
             self.fcst_df, self.fits, note = spec.forecast(ctx.deps, callable_model)
+            self.forecast_note = note
             text = _transform_fcst_to_text(self.fcst_df)
             return f"{text}\n{note}" if note else text
 
@@ -1317,6 +1290,8 @@ class TimeCopilot:
         "anomalies_df",
         "fits",
         "cv_df",
+        "compare_note",
+        "forecast_note",
         "eval_forecasters",
     )
 
@@ -1369,6 +1344,8 @@ class TimeCopilot:
         for field, text in spec.factual_text(result).items():
             setattr(result.output, field, text)
         result.report = spec.report(result)
+        if self.dataset.target_note:
+            result.report = f"> {self.dataset.target_note}\n\n{result.report}"
         return result
 
     def _should_rerun_workflow(self, h: int | None, freq: str | None) -> bool:
@@ -1490,6 +1467,53 @@ class TimeCopilot:
             ]
         )
 
+    def estimate(
+        self,
+        df: pd.DataFrame | str | Path,
+        target: str | None = None,
+        freq: str | None = None,
+        h: int | None = None,
+        models: list[str] | None = None,
+    ) -> EstimationResult:
+        """Estimate the models on all the data, without forecasting: the
+        econometric reading of the target (coefficients with standard errors,
+        p-values and intervals, fit statistics, residual tests; permutation
+        importances for the machine learning models). No LLM is called: every
+        number comes from the models.
+
+        Args:
+            df: The data, as for `analyze`. Columns other than unique_id, ds
+                and y are exogenous regressors, used as they are (not lagged)
+                by the models tagged `exogenous`.
+            target: `"mean"` (default) or `"variance"` (`y` holds returns).
+            freq: Pandas frequency string; inferred from the data if None.
+            h: Horizon the Auto machine learning models tune themselves on
+                (default: 1, the one-step fit); nothing is forecast.
+            models: Aliases of the models to estimate (default: all the
+                models of the target). Models without inference are named in
+                the notes.
+
+        Returns:
+            EstimationResult: `table`, `text`, `notes` and `plot()`.
+        """
+        df = ExperimentDatasetParser._validate_df(df)
+        name, _ = ExperimentDatasetParser._resolve_target(target, None, None)
+        spec = get_target(name)
+        freq = freq or maybe_infer_freq(df, freq=None)
+        h = h or 1
+        available = self.models_by_target[name]
+        unknown = sorted(set(models or []) - set(available))
+        if unknown:
+            raise ValueError(f"Unknown models for target {name!r}: {unknown}")
+        chosen = [available[a] for a in models] if models else list(available.values())
+        table, notes = spec.estimate(df, h, freq, chosen)
+        return EstimationResult(
+            target=name,
+            table=table,
+            text=_estimation.text(table, notes),
+            notes=notes,
+        )
+
     def analyze(
         self,
         df: pd.DataFrame | str | Path,
@@ -1498,6 +1522,7 @@ class TimeCopilot:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and anomaly analysis.
 
@@ -1524,6 +1549,10 @@ class TimeCopilot:
                 series; `"variance"` forecasts the conditional variance of
                 returns (`y` must already hold returns). None (default): read
                 from the query, else `"mean"`.
+            X_df: Values of the exogenous columns of `df` (all columns other
+                than unique_id, ds and y) over the `h` forecast periods, when
+                they are known in advance. None (default): each exogenous
+                column is lagged by `h` periods instead.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1545,6 +1574,7 @@ class TimeCopilot:
             seasonality,
             query,
             target,
+            X_df,
         )
         query = self._prepare_prompt(query or "complete system prompt")
         result = self.forecasting_agent.run_sync(
@@ -1561,6 +1591,7 @@ class TimeCopilot:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and analysis.
 
@@ -1606,6 +1637,7 @@ class TimeCopilot:
             seasonality=seasonality,
             query=query,
             target=target,
+            X_df=X_df,
         )
 
     def _maybe_raise_if_not_queryable(self):
@@ -1658,7 +1690,12 @@ class TimeCopilot:
         self._maybe_raise_if_not_queryable()
 
         if self._maybe_rerun(query):
-            self.analyze(df=self.dataset.df, query=query, target=self.dataset.target)
+            self.analyze(
+                df=self.dataset.input_df,
+                query=query,
+                target=self.dataset.target,
+                X_df=self.dataset.raw_X_df,
+            )
 
         # Build conversation context with history
         conversation_context = self._build_conversation_context(query)
@@ -1723,6 +1760,7 @@ class AsyncTimeCopilot(TimeCopilot):
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
@@ -1785,6 +1823,7 @@ class AsyncTimeCopilot(TimeCopilot):
             seasonality,
             query,
             target,
+            X_df,
         )
         query = self._prepare_prompt(query)
         result = await self.forecasting_agent.run(
@@ -1801,6 +1840,7 @@ class AsyncTimeCopilot(TimeCopilot):
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously generate forecast and analysis for the provided
@@ -1852,6 +1892,7 @@ class AsyncTimeCopilot(TimeCopilot):
             seasonality=seasonality,
             query=query,
             target=target,
+            X_df=X_df,
         )
 
     @asynccontextmanager
@@ -1907,7 +1948,10 @@ class AsyncTimeCopilot(TimeCopilot):
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
             await self.analyze(
-                df=self.dataset.df, query=query, target=self.dataset.target
+                df=self.dataset.input_df,
+                query=query,
+                target=self.dataset.target,
+                X_df=self.dataset.raw_X_df,
             )
 
         # Build conversation context with history
@@ -1980,7 +2024,10 @@ class AsyncTimeCopilot(TimeCopilot):
         self._maybe_raise_if_not_queryable()
         if await self._maybe_rerun(query):
             await self.analyze(
-                df=self.dataset.df, query=query, target=self.dataset.target
+                df=self.dataset.input_df,
+                query=query,
+                target=self.dataset.target,
+                X_df=self.dataset.raw_X_df,
             )
 
         # Build conversation context with history

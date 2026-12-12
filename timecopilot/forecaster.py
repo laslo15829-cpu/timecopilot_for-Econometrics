@@ -93,6 +93,7 @@ class TimeCopilotForecaster(MultiModelForecasterMixin, Forecaster):
         freq: str | None = None,
         level: list[int | float] | None = None,
         quantiles: list[float] | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
         """
         Internal pandas-only forecast implementation.
@@ -107,6 +108,7 @@ class TimeCopilotForecaster(MultiModelForecasterMixin, Forecaster):
             freq=freq,
             level=level,
             quantiles=quantiles,
+            X_df=X_df,
         )
 
     def _forecast_distributed(
@@ -182,6 +184,7 @@ class TimeCopilotForecaster(MultiModelForecasterMixin, Forecaster):
         level: list[int | float] | None = None,
         quantiles: list[float] | None = None,
         num_partitions: int | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> AnyDataFrame:
         """
         Generate forecasts for one or more time series using all models.
@@ -227,6 +230,10 @@ class TimeCopilotForecaster(MultiModelForecasterMixin, Forecaster):
                 Number of partitions to use for distributed DataFrames. Only
                 used when df is a Spark, Dask, or Ray DataFrame. If not provided,
                 the default partitioning is used.
+            X_df (pd.DataFrame, optional):
+                Values of the exogenous columns of `df` over the `h` forecast
+                periods (unique_id, ds and those columns), for the models that
+                take exogenous regressors. pandas only.
 
         Returns:
             AnyDataFrame:
@@ -242,6 +249,8 @@ class TimeCopilotForecaster(MultiModelForecasterMixin, Forecaster):
         """
         # Route to distributed implementation for non-pandas DataFrames
         if self._is_distributed_df(df):
+            if X_df is not None:
+                raise ValueError("X_df is only supported for pandas DataFrames.")
             return self._forecast_distributed(
                 df=df,
                 h=h,
@@ -258,6 +267,7 @@ class TimeCopilotForecaster(MultiModelForecasterMixin, Forecaster):
             freq=freq,
             level=level,
             quantiles=quantiles,
+            X_df=X_df,
         )
 
     def _cross_validation_pandas(

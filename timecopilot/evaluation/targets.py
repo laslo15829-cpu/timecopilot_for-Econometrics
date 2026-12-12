@@ -49,6 +49,9 @@ class TargetSpec:
     time_budget: float | None
     """Default seconds on top of the models always compared (None: no
     limit)."""
+    estimate: Callable
+    """estimate(df, h, freq, models) -> (table, notes): the estimation task
+    (no forecast evaluation), see estimation.py."""
 
 
 TARGETS: dict[str, TargetSpec] = {
@@ -72,6 +75,7 @@ TARGETS: dict[str, TargetSpec] = {
         plot=mean.plot,
         compare_required=False,
         time_budget=None,
+        estimate=mean.estimate,
     ),
     "variance": TargetSpec(
         name="variance",
@@ -93,6 +97,7 @@ TARGETS: dict[str, TargetSpec] = {
         plot=variance.plot_models,
         compare_required=True,
         time_budget=variance.TIME_BUDGET,
+        estimate=variance.estimate,
     ),
 }
 

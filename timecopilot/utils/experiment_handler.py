@@ -29,6 +29,76 @@ def warn_user(message: str, stacklevel: int = 2) -> None:
     _warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
 
 
+def split_exog(
+    df: pd.DataFrame, h: int, freq: str, X_df: pd.DataFrame | None
+) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None, str]:
+    """Split the columns of `df` other than unique_id, ds and y (exogenous
+    variables) from the series.
+
+    With `X_df` (their values over the h forecast periods, known in advance:
+    calendar, announced rates...), they are used as given. Without it, each
+    column is lagged by h periods, so that a forecast at any horizon up to h
+    only uses values observed before it; the first h periods of each series,
+    which have no lagged value, are dropped. No future value is ever
+    extrapolated.
+
+    Returns:
+        the series (unique_id, ds, y), the exogenous columns aligned with it
+        (None without any), their values over the h forecast periods, and a
+        note on how they are used.
+    """
+    cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
+    if not cols:
+        if X_df is not None:
+            raise ValueError("X_df was given, but df has no exogenous column.")
+        return df, None, None, ""
+    text = [c for c in cols if not pd.api.types.is_numeric_dtype(df[c])]
+    if text:
+        raise ValueError(
+            f"Exogenous columns must be numeric; {text} are not. Remove or encode "
+            "them before the analysis."
+        )
+    keys = ["unique_id", "ds"]
+    if X_df is not None:
+        X_df = maybe_convert_col_to_datetime(X_df.copy(), "ds")
+        missing = [c for c in cols if c not in X_df.columns]
+        if missing:
+            raise ValueError(f"X_df lacks the exogenous columns {missing}.")
+        counts = X_df.groupby("unique_id").size()
+        last = df.groupby("unique_id")["ds"].max()
+        first = X_df.groupby("unique_id")["ds"].min()
+        if (
+            set(counts.index) != set(last.index)
+            or (counts != h).any()
+            or (first.reindex(last.index) <= last).any()
+        ):
+            raise ValueError(
+                f"X_df must hold, for every series, the {h} periods after its "
+                "last date."
+            )
+        future = X_df[keys + cols].sort_values(keys).reset_index(drop=True)
+        note = f"Exogenous columns {cols}: future values given by the user (X_df)."
+        return df[[*keys, "y"]], df[keys + cols], future, note
+    offset = pd.tseries.frequencies.to_offset(freq)
+    lagged = df.copy()
+    lagged[cols] = df.groupby("unique_id")[cols].shift(h)
+    lagged = lagged[df.groupby("unique_id").cumcount() >= h].reset_index(drop=True)
+    tail = df.groupby("unique_id", sort=False).tail(h)
+    future = tail[keys + cols].copy()
+    future["ds"] = tail["ds"] + h * offset
+    note = (
+        f"Exogenous columns {cols}: no future values given (X_df), so each is "
+        f"lagged by h={h} periods; the first {h} periods are dropped."
+    )
+    warn_user(note, stacklevel=4)
+    return (
+        lagged[[*keys, "y"]],
+        lagged[keys + cols],
+        future.reset_index(drop=True),
+        note,
+    )
+
+
 class DatasetParams(BaseModel):
     # TODO: make these required
     freq: str | None = Field(description="The frequency of the data", default=None)
@@ -137,16 +207,59 @@ class ExperimentDatasetParser:
         df: pd.DataFrame,
         target: str | None = None,
         query: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> "ExperimentDataset":
         params.freq = params.freq or maybe_infer_freq(df, freq=None)
         params.seasonality = params.seasonality or get_seasonality(params.freq)
         params.h = params.h or 2 * params.seasonality
-        # Priority: the explicit argument, then the target's keywords in the
-        # query (deterministic), then the LLM's reading, then "mean".
-        from_llm = (params.target or "").strip().lower()
-        from_llm = from_llm if from_llm in TARGETS else None
-        params.target = target or target_from_text(query) or from_llm or "mean"
-        return ExperimentDataset(df=df, **params.dict())
+        params.target, note = ExperimentDatasetParser._resolve_target(
+            target, query, params.target
+        )
+        y_df, exog_df, future, exog_note = split_exog(df, params.h, params.freq, X_df)
+        return ExperimentDataset(
+            df=y_df,
+            target_note=note,
+            exog_df=exog_df,
+            X_df=future,
+            exog_note=exog_note,
+            raw_df=df,
+            raw_X_df=X_df,
+            **params.dict(),
+        )
+
+    @staticmethod
+    def _resolve_target(
+        explicit: str | None, query: str | None, from_llm: str | None
+    ) -> tuple[str, str]:
+        """The target, and a note when two readings of the input disagree.
+
+        Priority: the explicit argument, then the target's keywords in the
+        query (deterministic), then the LLM's reading of the query, then
+        "mean". An unknown explicit target raises ValueError; an unknown
+        reading by the LLM is ignored.
+        """
+        if explicit is not None:
+            explicit = get_target(explicit.strip().lower()).name
+        llm = (from_llm or "").strip().lower()
+        readings = {
+            "the target argument": explicit,
+            "the query's keywords": target_from_text(query),
+            "the LLM's reading of the query": llm if llm in TARGETS else None,
+        }
+        found = {source: name for source, name in readings.items() if name}
+        if not found:
+            return "mean", ""
+        source, chosen = next(iter(found.items()))
+        others = [f"{s} names {n!r}" for s, n in found.items() if n != chosen]
+        if not others:
+            return chosen, ""
+        note = (
+            f"Target {chosen!r} taken from {source}, but "
+            + " and ".join(others)
+            + f". Using {chosen!r}; pass target= to choose."
+        )
+        warn_user(note, stacklevel=4)
+        return chosen, note
 
     @staticmethod
     def _build_params(
@@ -175,6 +288,7 @@ class ExperimentDatasetParser:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (
@@ -183,7 +297,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df, target, query)
+        return self._finalize_params(params, df, target, query, X_df)
 
     async def parse_async(
         self,
@@ -193,6 +307,7 @@ class ExperimentDatasetParser:
         seasonality: int | None = None,
         query: str | None = None,
         target: str | None = None,
+        X_df: pd.DataFrame | None = None,
     ) -> "ExperimentDataset":
         df = self._validate_df(df)
         agent_result = (
@@ -201,7 +316,7 @@ class ExperimentDatasetParser:
             else None
         )
         params = self._build_params(freq, h, seasonality, query, agent_result)
-        return self._finalize_params(params, df, target, query)
+        return self._finalize_params(params, df, target, query, X_df)
 
 
 @dataclass
@@ -211,12 +326,32 @@ class ExperimentDataset:
     h: int
     seasonality: int
     target: str = "mean"
+    target_note: str = ""
+    """Set when two readings of the input name different targets (see
+    ExperimentDatasetParser._resolve_target); added to the report."""
+    exog_df: pd.DataFrame | None = None
+    """Exogenous columns aligned with `df` (unique_id, ds, then one column
+    each), None without exogenous variables. See `split_exog`."""
+    X_df: pd.DataFrame | None = None
+    """Their values over the h forecast periods (given by the user, or the
+    last h observed values when the columns are lagged by h)."""
+    exog_note: str = ""
+    """How the exogenous columns are used; added to the comparison text."""
+    raw_df: pd.DataFrame | None = None
+    """The input as given (with its exogenous columns), to analyze it again."""
+    raw_X_df: pd.DataFrame | None = None
+    """The future exogenous values as given by the user (None if not given)."""
     time_budget: float | None = None
     """Seconds allowed on top of the models always compared (None: no limit).
     Set by the agent."""
     deadline: float | None = None
     """time.perf_counter() value at the end of that budget, set by the
     comparison; the VaR backtest of an optional model stops there."""
+
+    @property
+    def input_df(self) -> pd.DataFrame:
+        """The input as given, with its exogenous columns (to analyze again)."""
+        return self.df if self.raw_df is None else self.raw_df
 
     def evaluate_forecast_df(
         self,

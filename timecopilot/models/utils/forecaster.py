@@ -15,6 +15,8 @@ from foundationforecast.core.forecaster import (
 
 __all__ = [
     "Forecaster",
+    "INFERENCE_COLUMNS",
+    "inference_table",
     "QuantileConverter",
     "VolatilityFit",
     "VolatilityForecaster",
@@ -27,12 +29,95 @@ __all__ = [
 ]
 
 
+INFERENCE_COLUMNS = [
+    "unique_id",
+    "term",
+    "estimate",
+    "std_error",
+    "pvalue",
+    "kind",
+]
+"""Columns of `Forecaster.estimate`. kind: "coefficient" (with standard
+error and p-value), "statistic" (fit statistics and residual tests: no
+standard error) or "importance" (permutation importance of a machine
+learning model: no standard error, no p-value)."""
+
+
+def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:
+    """The table of `Forecaster.estimate` from fits that hold `params`,
+    `std_errors` and `pvalues` (EconometricFit, MultivariateFit,
+    VolatilityFit), plus fit statistics per key ({key: {name: value}})."""
+    rows = []
+    for uid, fit in fits.items():
+        for term, value in fit.params.items():
+            rows.append(
+                (
+                    uid,
+                    term,
+                    float(value),
+                    fit.std_errors.get(term, float("nan")),
+                    fit.pvalues.get(term, float("nan")),
+                    "coefficient",
+                )
+            )
+        for term, value in (statistics or {}).get(uid, {}).items():
+            rows.append((uid, term, float(value), np.nan, np.nan, "statistic"))
+    return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
+
+
 class Forecaster(_Forecaster):
     """TimeCopilot Forecaster base (extends foundationforecast)."""
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
     """Forecast targets this model can handle (e.g. `"mean"` for the level of
     the series). Used to pick the models that fit the requested target."""
+
+    selects_specification: ClassVar[bool] = False
+    """True for the Auto models, which choose a specification (ARIMA order,
+    ETS components...) before estimating it: see `fixed_specification`."""
+
+    exogenous: ClassVar[bool] = False
+    """True for the models that take exogenous regressors (the columns of `df`
+    other than unique_id, ds and y, with their future values in `X_df`). Read
+    through `supports_native_futr_exog`; a model whose support depends on its
+    settings (the checkpoint of a foundation model) overrides that method
+    instead."""
+
+    multivariate: ClassVar[bool] = False
+    """True for the models that forecast the series of a panel jointly (VAR,
+    VECM...): they need at least two series observed on the same dates, and
+    choose their specification once on all of them."""
+
+    def supports_native_futr_exog(self) -> bool:
+        """Whether the model takes exogenous regressors: the `exogenous` tag."""
+        return self.exogenous
+
+    def estimate(
+        self, df: pd.DataFrame, h: int, freq: str | None = None
+    ) -> pd.DataFrame | None:
+        """Estimation on the whole sample, without forecast evaluation: one
+        row per series and term, with the columns of `INFERENCE_COLUMNS`.
+        `df` may hold exogenous columns, which the models tagged `exogenous`
+        use as contemporaneous regressors. `h` is only used by the models that
+        tune themselves on forecasts of h steps (the Auto ML models). None for
+        the models that give neither inference nor an importance measure
+        (foundation models, models without standard errors)."""
+        return None
+
+    def inference_text(self) -> str:
+        """The estimated coefficients with their standard errors and p-values,
+        as text, after a forecast ("" for the models that give none)."""
+        return ""
+
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "Forecaster":
+        """This model with the specification it chooses on `y`, kept fixed:
+        afterwards only the coefficients are re-estimated (Box-Jenkins
+        identification once, then estimation). `X`: exogenous regressors
+        aligned with `y`, for the models that take them. Overridden by the
+        Auto models; the others have nothing to choose and return themselves."""
+        return self
 
     def _ensure_forecaster_state(self) -> None:
         if not hasattr(self, "exog_strategy"):
@@ -74,7 +159,7 @@ class VolatilityFit:
     """What a variance model estimated on one series.
 
     This is the whole contract between the variance models and the evaluation
-    layer: the evaluation reads these three fields and nothing else.
+    layer: the evaluation reads these fields and nothing else.
     """
 
     params: dict[str, float] = field(default_factory=dict)
@@ -83,6 +168,14 @@ class VolatilityFit:
     """Innovation law: "normal", "t", "skewt" or "ged"."""
     persistence: float = float("nan")
     """How long a variance shock lasts (nan when there is no simple formula)."""
+    std_errors: dict[str, float] = field(default_factory=dict)
+    """Standard error of each estimated parameter (empty when the model gives
+    none: parameters set rather than estimated, or no likelihood)."""
+    pvalues: dict[str, float] = field(default_factory=dict)
+    """Two-sided p-value of each estimated parameter (same keys)."""
+    mean_forecast: tuple[float, ...] = ()
+    """Forecast conditional mean of the returns at each step of the horizon
+    (empty: zero mean, the default of the variance models)."""
 
 
 class VolatilityForecaster(Forecaster):
@@ -142,6 +235,23 @@ class VolatilityForecaster(Forecaster):
     def fitted_params_(self) -> dict:
         """Estimated parameters per series (see `fits_` for the full fits)."""
         return {uid: fit.params for uid, fit in self.fits_.items()}
+
+    def estimate(
+        self, df: pd.DataFrame, h: int, freq: str | None = None
+    ) -> pd.DataFrame | None:
+        """The parameters estimated on all the returns of each series, with
+        their standard errors and p-values, and the persistence (None when the
+        model gives no standard errors: parameters set, not estimated)."""
+        self.forecast(df[["unique_id", "ds", "y"]], h=1, freq=freq)
+        fits = {uid: fit for uid, fit in self.fits_.items() if fit.std_errors}
+        if not fits:
+            return None
+        persistence = {
+            uid: {"persistence": fit.persistence}
+            for uid, fit in fits.items()
+            if np.isfinite(fit.persistence)
+        }
+        return inference_table(fits, persistence)
 
     def forecast(
         self,

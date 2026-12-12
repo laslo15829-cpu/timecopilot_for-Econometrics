@@ -1,17 +1,31 @@
-"""Evaluation of the mean target: MASE against SeasonalNaive, anomalies from
-the prediction intervals."""
+"""Evaluation of the mean target: MASE over rolling cross-validation windows
+against SeasonalNaive, Diebold-Mariano and MCS, anomalies from out-of-sample
+errors."""
 
 from functools import partial
 
+import numpy as np
 import pandas as pd
 from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
-from .measures import check_no_nan
+from . import estimation
+from .measures import (
+    check_no_nan,
+    dm_summary,
+    granger_pairs,
+    granger_summary,
+    integration_order,
+    mcs_summary,
+)
 
 BASELINE = "SeasonalNaive"
 METRIC = "MASE"
+N_WINDOWS = 5
+"""Rolling cross-validation windows of h periods each. The first ones compare
+the models; the last one scores the chosen model on periods not used to
+choose it."""
 INSTRUCTIONS = ""
 """What the LLM is told on top of the system prompt ("" : nothing)."""
 QUERY_NOTE = ""
@@ -23,11 +37,58 @@ def check_input(df: pd.DataFrame) -> str:
     return ""
 
 
+def n_windows(dataset) -> int:
+    """N_WINDOWS, or fewer when the shortest series cannot hold them and still
+    keep two seasons (and at least h periods) for the first estimation."""
+    shortest = int(dataset.df.groupby("unique_id").size().min())
+    first_fit = max(2 * dataset.seasonality, dataset.h)
+    return int(np.clip((shortest - first_fit) // dataset.h, 1, N_WINDOWS))
+
+
 def history(dataset) -> pd.DataFrame:
-    """The series without the last h values, which the cross-validation
-    forecasts: the features use only this part."""
+    """The series before the first cross-validation window: the features,
+    the diagnostics and the choice of specification of the Auto models use
+    only this part."""
     df = dataset.df
-    return df[df.groupby("unique_id").cumcount(ascending=False) >= dataset.h]
+    n = n_windows(dataset) * dataset.h
+    return df[df.groupby("unique_id").cumcount(ascending=False) >= n]
+
+
+LJUNG_BOX_LAGS = 10
+"""Ljung-Box lags for a non-seasonal series (Hyndman and Athanasopoulos,
+Forecasting: Principles and Practice, section 5.4)."""
+
+
+def ljung_box_lags(seasonality: int, n: int) -> int:
+    """The textbook rule: 2m lags for a seasonal series of period m, else
+    LJUNG_BOX_LAGS, and at most n / 5."""
+    lags = 2 * seasonality if seasonality > 1 else LJUNG_BOX_LAGS
+    return max(1, min(lags, n // 5))
+
+
+def diagnostics(train: pd.DataFrame, seasonality: int) -> str:
+    """ADF, KPSS and Ljung-Box p-values of each series (before any window)."""
+    from arch.unitroot import ADF, KPSS
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+
+    lines = [
+        "Null hypotheses: adf unit root; kpss stationarity; "
+        "ljungbox no autocorrelation up to the lag shown (on the differences "
+        "when the ADF test does not reject a unit root: in levels, a trending "
+        "series always rejects it)."
+    ]
+    for uid, s in train.groupby("unique_id", sort=False):
+        y = s["y"].to_numpy(dtype=float)
+        d = integration_order(y)
+        z = np.diff(y, n=d) if d else y
+        lags = ljung_box_lags(seasonality, len(z))
+        lb = float(acorr_ljungbox(z, lags=[lags])["lb_pvalue"].iloc[0])
+        on = f", differences of order {d}" if d else ""
+        lines.append(
+            f"{uid}: adf p={ADF(y).pvalue:.3g}, kpss p={KPSS(y).pvalue:.3g}, "
+            f"ljungbox (lag {lags}{on}) p={lb:.3g}"
+        )
+    return "\n".join(lines)
 
 
 def score(forecast_df, train_df, models, seasonality) -> pd.DataFrame:
@@ -37,31 +98,279 @@ def score(forecast_df, train_df, models, seasonality) -> pd.DataFrame:
     return evaluate(df=forecast_df, train_df=train_df, metrics=[metric], models=models)
 
 
-def compare(dataset, models) -> tuple[pd.DataFrame, None, str]:
-    """Cross-validation of the models: MASE averaged over the series.
+WINNER_CURSE = (
+    "The lowest score among several models on the same windows is optimistic "
+    "(the best of several noisy scores): the MCS lists the models that cannot "
+    "be told apart, and the last window gives a score measured after the choice."
+)
+
+
+def uses_exog(dataset, model) -> bool:
+    """Whether the model gets the exogenous columns of the dataset."""
+    return dataset.exog_df is not None and model.supports_native_futr_exog()
+
+
+def with_exog(dataset) -> pd.DataFrame:
+    """The series with its exogenous columns (the series alone without)."""
+    if dataset.exog_df is None:
+        return dataset.df
+    return dataset.df.merge(dataset.exog_df, on=["unique_id", "ds"], how="left")
+
+
+def exog_text(dataset, models) -> str:
+    """Which models use the exogenous columns ("" without any)."""
+    if dataset.exog_df is None:
+        return ""
+    used = [m.alias for m in models if uses_exog(dataset, m)]
+    alone = [m.alias for m in models if not uses_exog(dataset, m)]
+    return (
+        f"{dataset.exog_note} Used by: {', '.join(used) or 'none'}; "
+        f"compared on y alone: {', '.join(alone) or 'none'}."
+    )
+
+
+def joint(dataset) -> bool:
+    """Whether the panel can be modelled jointly: at least two series,
+    observed on the same dates."""
+    dates = dataset.df.groupby("unique_id")["ds"].apply(tuple)
+    return len(dates) > 1 and dates.nunique() == 1
+
+
+def usable(dataset, models) -> tuple[list, str]:
+    """The models that can run on the dataset, and a note on those left out
+    (the multivariate models without a joint panel)."""
+    if joint(dataset):
+        return list(models), ""
+    out = [m.alias for m in models if m.multivariate]
+    kept = [m for m in models if not m.multivariate]
+    note = (
+        f"Left out: {', '.join(out)} (multivariate models need at least two "
+        "series observed on the same dates)."
+        if out
+        else ""
+    )
+    return kept, note
+
+
+def _joint_cross_validation(dataset, models, df, kwargs) -> pd.DataFrame:
+    """Cross-validation of the multivariate models: the specification is
+    chosen once on the history of all the series side by side, then only the
+    coefficients are re-estimated in each window."""
+    first = history(dataset).merge(
+        df.drop(columns="y"), on=["unique_id", "ds"], how="left"
+    )
+    Y, X = models[0].joint_history(first)
+    fixed = [m.fixed_specification(Y, dataset.freq, X) for m in models]
+    return TimeCopilotForecaster(models=fixed).cross_validation(df=df, **kwargs)
+
+
+def _cross_validation(dataset, models, n: int) -> pd.DataFrame:
+    """Rolling cross-validation of n windows. An Auto model chooses its
+    specification once per series, on the history before the first window,
+    and keeps it in every window (only the coefficients are re-estimated).
+    The models that take exogenous regressors get the exogenous columns."""
+    kwargs = {"h": dataset.h, "freq": dataset.freq, "n_windows": n}
+    full = with_exog(dataset)
+    exog_cols = [c for c in full.columns if c not in ("unique_id", "ds", "y")]
+    keys = ["unique_id", "ds", "cutoff", "y"]
+    parts = []
+    multi = [m for m in models if m.multivariate]
+    if multi:
+        df = full if dataset.exog_df is not None else dataset.df
+        parts.append(
+            _joint_cross_validation(dataset, multi, df, kwargs).set_index(keys)
+        )
+    for exog in (False, True):
+        group = [
+            m for m in models if uses_exog(dataset, m) == exog and not m.multivariate
+        ]
+        df = full if exog else dataset.df
+        plain = [m for m in group if not m.selects_specification]
+        auto = [m for m in group if m.selects_specification]
+        if plain:
+            cv = TimeCopilotForecaster(models=plain).cross_validation(df=df, **kwargs)
+            parts.append(cv.set_index(keys))
+        if not auto:
+            continue
+        per_series = []
+        first = history(dataset).merge(
+            full.drop(columns="y"), on=["unique_id", "ds"], how="left"
+        )
+        for uid, train in first.groupby("unique_id", sort=False):
+            y = train["y"].to_numpy(dtype=float)
+            X = train[exog_cols].to_numpy(dtype=float) if exog else None
+            fixed = [m.fixed_specification(y, dataset.freq, X) for m in auto]
+            per_series.append(
+                TimeCopilotForecaster(models=fixed).cross_validation(
+                    df=df[df["unique_id"] == uid], **kwargs
+                )
+            )
+        parts.append(pd.concat(per_series).set_index(keys))
+    return pd.concat(parts, axis=1).reset_index()
+
+
+def _add_scale(cv: pd.DataFrame, train: pd.DataFrame, seasonality: int):
+    """Add the MASE scale of each series: the in-sample MAE of the seasonal
+    naive forecast on the history (the part before the first window)."""
+    m = seasonality
+    scale = train.groupby("unique_id")["y"].apply(
+        lambda y: np.mean(np.abs(y.to_numpy()[m:] - y.to_numpy()[:-m]))
+    )
+    return cv.assign(scale=cv["unique_id"].map(scale).to_numpy())
+
+
+def _scaled_errors(cv: pd.DataFrame, models) -> pd.DataFrame:
+    """Absolute errors divided by the scale: the pointwise losses whose mean
+    over a series is its MASE."""
+    return pd.DataFrame(
+        {m: (np.abs(cv["y"] - cv[m]) / cv["scale"]).to_numpy() for m in models}
+    )
+
+
+def _selection(cv: pd.DataFrame, n: int):
+    """The windows that compare the models, and the last one (None when n
+    is 1: there is no window left after the choice)."""
+    if n == 1:
+        return cv, None
+    last = cv["cutoff"] == cv["cutoff"].max()
+    return cv[~last], cv[last]
+
+
+def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
+    """Rolling cross-validation of the models: MASE averaged over the series
+    and the comparison windows, Diebold-Mariano and MCS on the scaled errors,
+    and the ADF, KPSS and Ljung-Box tests of the history.
 
     Returns:
-        eval_df, no one-step forecasts (None), and no extra text ("").
+        eval_df (comparison windows only), the cross-validation forecasts of
+        every window (the last one scores the chosen model), and the text of
+        the tests.
     """
-    cv = TimeCopilotForecaster(models=models).cross_validation(
-        df=dataset.df, h=dataset.h, freq=dataset.freq
-    )
+    models, left_out = usable(dataset, models)
+    n = n_windows(dataset)
+    train = history(dataset)
+    cv = _add_scale(_cross_validation(dataset, models, n), train, dataset.seasonality)
     aliases = [m.alias for m in models]
-    eval_df = score(cv, dataset.df, aliases, dataset.seasonality)
-    return eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True), None, ""
+    sel, _ = _selection(cv, n)
+    eval_df = score(sel.drop(columns="scale"), train, aliases, dataset.seasonality)
+    eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+    losses = _scaled_errors(sel, aliases)
+    windows = n - 1 if n > 1 else 1
+    note = [
+        f"MASE over {windows} rolling window(s) of {dataset.h} periods per series."
+        + (
+            " The last window is kept to score the chosen model."
+            if n > 1
+            else " The series is too short to keep a window after the choice: "
+            "the score of the chosen model is optimistic."
+        ),
+        exog_text(dataset, models),
+        left_out,
+        granger_summary(train, dataset.exog_df) if dataset.exog_df is not None else "",
+        granger_pairs(train) if any(m.multivariate for m in models) else "",
+        dm_summary(sel, eval_df, aliases, BASELINE, dataset.h, losses=losses),
+        mcs_summary(sel, aliases, losses=losses),
+        diagnostics(train, dataset.seasonality),
+    ]
+    return eval_df, cv, "\n".join(filter(None, note))
+
+
+def after_choice(cv: pd.DataFrame | None, model: str) -> str:
+    """MASE of the chosen model and of the baseline on the last window, which
+    was not used to choose ("" when there is no such window)."""
+    if cv is None or model not in cv.columns or cv["cutoff"].nunique() < 2:
+        return ""
+    _, last = _selection(cv, cv["cutoff"].nunique())
+    pair = list(dict.fromkeys([model, BASELINE]))
+    errors = _scaled_errors(last, pair).assign(unique_id=last["unique_id"].to_numpy())
+    scores = errors.groupby("unique_id")[pair].mean().mean()
+    text = f"{model} on the last window (not used to choose): MASE {scores[model]:.4f}"
+    if model != BASELINE:
+        text += f", against {scores[BASELINE]:.4f} for {BASELINE}"
+    return text + "."
 
 
 def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
-    """Point forecast of one model. Returns fcst_df, no fits, no extra text."""
+    """Point forecast of one model, with the exogenous values over the
+    horizon when it takes them. Returns fcst_df, no fits, and the text on
+    the exogenous columns."""
+    if model.multivariate and not joint(dataset):
+        raise ValueError(usable(dataset, [model])[1])
+    exog = uses_exog(dataset, model)
     fcst_df = TimeCopilotForecaster(models=[model]).forecast(
-        df=dataset.df, h=dataset.h, freq=dataset.freq
+        df=with_exog(dataset) if exog else dataset.df,
+        h=dataset.h,
+        freq=dataset.freq,
+        X_df=dataset.X_df if exog else None,
     )
-    return fcst_df, None, ""
+    inference = model.inference_text()
+    return (
+        fcst_df,
+        None,
+        "\n".join(filter(None, [exog_text(dataset, [model]), inference])),
+    )
+
+
+def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
+    """Values outside the model's own prediction interval at `level`, over
+    rolling windows of one season after the first two seasons of each series:
+    each interval is forecast without the values it judges. An Auto model
+    chooses its specification once, on those first seasons (a multivariate
+    model, on those of all the series side by side)."""
+    h = dataset.seasonality
+    first_fit = 2 * h
+    lo, hi = f"{model.alias}-lo-{level}", f"{model.alias}-hi-{level}"
+    parts = []
+    if model.multivariate:
+        if not joint(dataset):
+            raise ValueError(usable(dataset, [model])[1])
+        n = dataset.df.groupby("unique_id").size().iloc[0]
+        windows = max((n - first_fit) // h, 1)
+        first = dataset.df.groupby("unique_id").head(n - windows * h)
+        Y, X = model.joint_history(first)
+        fitted = model.fixed_specification(Y, dataset.freq, X)
+        parts.append(
+            fitted.cross_validation(
+                df=dataset.df[["unique_id", "ds", "y"]],
+                h=h,
+                freq=dataset.freq,
+                n_windows=windows,
+                level=[level],
+            )
+        )
+    else:
+        for _, series in dataset.df.groupby("unique_id", sort=False):
+            windows = max((len(series) - first_fit) // h, 1)
+            y = series["y"].to_numpy(dtype=float)[: len(series) - windows * h]
+            fitted = model.fixed_specification(y, dataset.freq)
+            parts.append(
+                fitted.cross_validation(
+                    df=series[["unique_id", "ds", "y"]],
+                    h=h,
+                    freq=dataset.freq,
+                    n_windows=windows,
+                    level=[level],
+                )
+            )
+    cv = pd.concat(parts, ignore_index=True)
+    cv[f"{model.alias}-anomaly"] = (cv["y"] < cv[lo]) | (cv["y"] > cv[hi])
+    return cv[
+        [
+            "unique_id",
+            "ds",
+            "cutoff",
+            "y",
+            model.alias,
+            lo,
+            hi,
+            f"{model.alias}-anomaly",
+        ]
+    ]
 
 
 def detect(dataset, model, level: int) -> tuple[pd.DataFrame, str]:
-    """Points outside the model's prediction interval at `level`."""
-    anomalies_df = model.detect_anomalies(df=dataset.df, freq=dataset.freq, level=level)
+    """Points outside the model's out-of-sample interval at `level`."""
+    anomalies_df = _out_of_sample_anomalies(dataset, model, level)
     alias = model.alias
     anomaly_count = anomalies_df[f"{alias}-anomaly"].sum()
     total_points = len(anomalies_df)
@@ -93,13 +402,30 @@ def factual_text(result) -> dict[str, str]:
         scores = result.eval_df.drop(columns="metric").iloc[0].sort_values()
         model = result.output.selected_model
         values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
-        out["model_comparison"] = (
-            f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}."
+        out["model_comparison"] = "\n".join(
+            filter(
+                None,
+                [
+                    f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}.",
+                    getattr(result, "compare_note", None),
+                ],
+            )
         )
-        out["reason_for_selection"] = (
-            f"{model} has a {METRIC} of {scores[model]:.4f}, against "
-            f"{scores[BASELINE]:.4f} for the {BASELINE} baseline."
+        out["reason_for_selection"] = " ".join(
+            filter(
+                None,
+                [
+                    f"{model} has a {METRIC} of {scores[model]:.4f}, against "
+                    f"{scores[BASELINE]:.4f} for the {BASELINE} baseline.",
+                    after_choice(getattr(result, "cv_df", None), model),
+                    WINNER_CURSE,
+                ],
+            )
         )
+    if getattr(result, "forecast_note", None):
+        # the estimated model as written by the code (regressors, coefficients
+        # with standard errors and p-values, residual tests)
+        out["model_details"] = result.forecast_note
     if result.anomalies_df is not None:
         n = len(result.anomalies_df)
         out["anomaly_analysis"] = "; ".join(
@@ -121,6 +447,8 @@ def report(result) -> str:
         lines += ["```", result.eval_df.to_string(index=False), "```"]
     lines += [out.model_comparison, ""]
     lines += ["## Selected model", out.reason_for_selection, ""]
+    if getattr(result, "forecast_note", None):
+        lines += ["## Estimated model", result.forecast_note, ""]
     lines += ["## Forecast"]
     if result.fcst_df is not None:
         lines += ["```", result.fcst_df.to_string(index=False), "```"]
@@ -135,3 +463,19 @@ def plot(df, fcst_df, models, anomalies_df=None):
     return Forecaster.plot(
         df=df, forecasts_df=fcst_df, models=models, engine="matplotlib", max_ids=5
     )
+
+
+def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
+    """Estimation of the mean on all the data (no forecast evaluation): the
+    exogenous columns of `df` enter the models tagged `exogenous` as
+    contemporaneous regressors (no lag by h: nothing is forecast). The
+    multivariate models estimate the series jointly when there are at least
+    two on the same dates. Returns the table and the notes (estimation)."""
+    table, notes = estimation.estimate_models(df, h, freq, models)
+    cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
+    if cols:
+        notes.append(
+            "Exogenous regressors, in this order (statsmodels names them by "
+            f"position: x1 or x0.L0 for the first): {', '.join(cols)}."
+        )
+    return table, notes

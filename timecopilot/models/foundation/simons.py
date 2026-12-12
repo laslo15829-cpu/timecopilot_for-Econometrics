@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Simons(_Simons, Forecaster):
     supported_targets = frozenset({"mean"})
+    exogenous = True
 
 
 class SimonsVol(LogVarianceForecaster):

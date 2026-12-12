@@ -41,11 +41,28 @@ def qlike(
 # --- comparison of forecasts ------------------------------------------------
 
 
-def mcs_summary(cv_df, models, size: float = 0.10) -> str:
-    """Hansen's Model Confidence Set (arch.bootstrap.MCS) on the QLIKE losses."""
+def qlike_losses(cv_df, models) -> pd.DataFrame:
+    """QLIKE loss of each forecast, one column per model."""
+    return pd.DataFrame({m: qlike_pointwise(cv_df["y"], cv_df[m]) for m in models})
+
+
+def mcs_summary(cv_df, models, size: float = 0.10, losses=None) -> str:
+    """Hansen's Model Confidence Set (arch.bootstrap.MCS) on the pointwise
+    losses (default: QLIKE), one column per model."""
     from arch.bootstrap import MCS
 
-    losses = pd.DataFrame({m: qlike_pointwise(cv_df["y"], cv_df[m]) for m in models})
+    losses = qlike_losses(cv_df, models) if losses is None else losses
+    # A model with a non-finite loss (a zero or missing variance forecast) has
+    # no mean loss to compare: it is named and left out of the set.
+    broken = [m for m in models if not np.isfinite(losses[m]).all()]
+    models = [m for m in models if m not in broken]
+    note = (
+        f" Left out of the MCS (non-finite losses): {', '.join(broken)}."
+        if broken
+        else ""
+    )
+    if not models:
+        return "Model Confidence Set: no model with finite losses." + note
     # Models with identical forecasts (AutoGARCH choosing the GARCH(1,1)) have a
     # zero loss difference, which MCS cannot handle: test one of each group.
     same = {
@@ -63,19 +80,25 @@ def mcs_summary(cv_df, models, size: float = 0.10) -> str:
     text = ", ".join(f"{m} p={p:.3f}" for m, p in sorted(pvalues.items()))
     return (
         f"Model Confidence Set at {1 - size:.0%}: {', '.join(included)}. "
-        f"MCS p-values: {text}"
+        f"MCS p-values: {text}" + note
     )
 
 
-def dm_summary(cv_df, eval_df, models, baseline: str = "EWMA", h: int = 1) -> str:
+def dm_summary(
+    cv_df, eval_df, models, baseline: str = "EWMA", h: int = 1, losses=None
+) -> str:
     """Diebold-Mariano tests (dieboldmariano package, Harvey correction) of the
-    best model against the runner-up and against the baseline, on QLIKE."""
+    best model against the runner-up and against the baseline, on the
+    pointwise losses (default: QLIKE), one column per model."""
     from dieboldmariano import ZeroVarianceException, dm_test
 
+    losses = qlike_losses(cv_df, models) if losses is None else losses
     scores = {m: float(eval_df[m].iloc[0]) for m in models}
     ranked = sorted(scores, key=scores.get)
     best = ranked[0]
-    y = cv_df["y"].tolist()
+    # dm_test applies loss(actual, forecast) to each point: with the losses
+    # already computed, the "forecasts" are the losses and loss() returns them.
+    zeros = [0.0] * len(losses)
     same = [m for m in ranked[1:] if np.allclose(cv_df[m], cv_df[best])]
     lines = [f"{m} gives the same forecasts as {best}" for m in same]
     different = [m for m in ranked[1:] if m not in same]
@@ -84,10 +107,10 @@ def dm_summary(cv_df, eval_df, models, baseline: str = "EWMA", h: int = 1) -> st
             continue
         try:
             stat, p = dm_test(
-                y,
-                cv_df[best].tolist(),
-                cv_df[other].tolist(),
-                loss=lambda a, v: float(qlike_pointwise(a, v)),
+                zeros,
+                losses[best].tolist(),
+                losses[other].tolist(),
+                loss=lambda _, loss: loss,
                 h=h,
                 variance_estimator="bartlett",
             )
@@ -125,18 +148,40 @@ def tail_factors(fit, alpha: float) -> tuple[float, float]:
     return q, float(dist.partial_moment(1, q, p)) / alpha
 
 
+def mean_path(fit, h: int) -> np.ndarray:
+    """The forecast mean of the returns over h steps (zeros for a zero-mean
+    model or the fallback)."""
+    if fit is None or not fit.mean_forecast:
+        return np.zeros(h)
+    return np.asarray(fit.mean_forecast[:h], dtype=float)
+
+
 def add_risk_columns(fcst_df, model, fits_by_id, alpha=0.01):
-    """Add sigma, VaR and ES columns (positive losses, zero-mean returns)."""
+    """Add sigma, VaR and ES columns (positive losses). The quantile of the
+    returns is mean + sigma * the innovation quantile; the mean is zero
+    unless the model forecasts one (AR, HAR, in-mean)."""
     out = fcst_df.copy()
     pct = round(100 * (1 - alpha))
     factors = {
         uid: tail_factors(fits_by_id.get(uid), alpha)
         for uid in out["unique_id"].unique()
     }
+    mean = np.concatenate(
+        [
+            mean_path(fits_by_id.get(uid), len(g))
+            for uid, g in out.groupby("unique_id", sort=False)
+        ]
+    )
+    out = pd.concat(
+        [g for _, g in out.groupby("unique_id", sort=False)], ignore_index=True
+    )
     sigma = np.sqrt(out[model])
+    out[f"{model}-mean"] = mean
     out[f"{model}-sigma"] = sigma
-    out[f"{model}-VaR-{pct}"] = -out["unique_id"].map(lambda u: factors[u][0]) * sigma
-    out[f"{model}-ES-{pct}"] = -out["unique_id"].map(lambda u: factors[u][1]) * sigma
+    q = out["unique_id"].map(lambda u: factors[u][0])
+    es = out["unique_id"].map(lambda u: factors[u][1])
+    out[f"{model}-VaR-{pct}"] = -(mean + q * sigma)
+    out[f"{model}-ES-{pct}"] = -(mean + es * sigma)
     return out
 
 
@@ -147,14 +192,27 @@ def half_life(p: float) -> float:
     return float(np.log(0.5) / np.log(p)) if 0 < p < 1 else float("inf")
 
 
+def _describe_param(fit, name: str) -> str:
+    """name=value, with its standard error and p-value when the model has them."""
+    text = f"{name}={fit.params[name]:.4f}"
+    if name in fit.std_errors:
+        text += f" (s.e. {fit.std_errors[name]:.4f}, p={fit.pvalues[name]:.3f})"
+    return text
+
+
 def describe_fits(fits_by_id: dict) -> str:
-    """One line per series: parameters, persistence and half-life."""
+    """One line per series: parameters (with standard errors and p-values when
+    estimated by likelihood), persistence and half-life."""
     lines = []
     for uid, fit in fits_by_id.items():
         if not fit.params:
             lines.append(f"{uid}: fallback to the sample variance (no fit)")
             continue
-        values = ", ".join(f"{k}={v:.4f}" for k, v in fit.params.items())
+        values = ", ".join(_describe_param(fit, k) for k in fit.params)
+        if not fit.std_errors:
+            values += (
+                " (no standard errors: parameters set or not estimated by likelihood)"
+            )
         if np.isfinite(fit.persistence):
             tail = (
                 f"persistence={fit.persistence:.4f}; "
@@ -230,3 +288,114 @@ def looks_like_prices(y) -> bool:
     if len(y) < 3 or not (y > 0).all():
         return False
     return bool(np.corrcoef(y[:-1], y[1:])[0, 1] > 0.9)
+
+
+# --- Granger causality -------------------------------------------------------
+
+SIGNIFICANCE = 0.05
+"""Level of the unit-root test that decides whether to difference before a
+Granger test."""
+
+
+def granger_pvalue(y, x) -> tuple[float, int, bool]:
+    """p-value of the Granger test "x does not cause y" (statsmodels VAR,
+    test_causality, F form), the lag order chosen by AIC up to Schwert's
+    maximum lag, and whether the series were differenced (when the ADF test
+    does not reject a unit root in either)."""
+    from arch.unitroot import ADF
+    from statsmodels.tsa.api import VAR
+
+    from ..models.econometrics import var_max_lags
+
+    data = np.column_stack([np.asarray(y, float), np.asarray(x, float)])
+    diff = any(ADF(data[:, k]).pvalue > SIGNIFICANCE for k in range(2))
+    if diff:
+        data = np.diff(data, axis=0)
+    res = VAR(data).fit(maxlags=var_max_lags(len(data), 2), ic="aic")
+    lags = max(res.k_ar, 1)
+    if res.k_ar == 0:
+        res = VAR(data).fit(1)
+    test = res.test_causality(caused=0, causing=[1], kind="f")
+    return float(test.pvalue), lags, diff
+
+
+MAX_INTEGRATION = 2
+"""Highest order of integration tested (I(2) covers prices in levels with a
+changing growth rate; macroeconomic series are rarely beyond)."""
+
+
+def integration_order(x) -> int:
+    """Number of differences after which the ADF test (arch) rejects a unit
+    root at SIGNIFICANCE, at most MAX_INTEGRATION."""
+    from arch.unitroot import ADF
+
+    x = np.asarray(x, float)
+    for d in range(MAX_INTEGRATION):
+        if ADF(np.diff(x, n=d) if d else x).pvalue <= SIGNIFICANCE:
+            return d
+    return MAX_INTEGRATION
+
+
+def toda_yamamoto_pvalue(y, x) -> tuple[float, int, int]:
+    """Toda-Yamamoto (1995) test of "x does not cause y", valid whatever the
+    orders of integration and cointegration: a VAR in levels with p + d_max
+    lags (p chosen by AIC up to Schwert's maximum lag, d_max the highest order
+    of integration of the two series), and a Wald test (chi-squared) on the
+    first p lags of x only in the equation of y (statsmodels OLS). Returns
+    the p-value, p and d_max."""
+    import statsmodels.api as sm
+    from statsmodels.tsa.api import VAR
+
+    from ..models.econometrics import var_max_lags
+
+    y = np.asarray(y, float)
+    x = np.asarray(x, float)
+    d_max = max(integration_order(y), integration_order(x))
+    levels = np.column_stack([y, x])
+    p = max(VAR(levels).fit(maxlags=var_max_lags(len(y), 2), ic="aic").k_ar, 1)
+    k = p + d_max
+    frame = pd.DataFrame({"y": y, "x": x})
+    lags = pd.concat(
+        {f"{c}_L{i}": frame[c].shift(i) for c in ("y", "x") for i in range(1, k + 1)},
+        axis=1,
+    )
+    data = pd.concat([frame["y"], lags], axis=1).dropna()
+    res = sm.OLS(data["y"], sm.add_constant(data.drop(columns="y"))).fit()
+    test = res.wald_test(
+        ", ".join(f"x_L{i} = 0" for i in range(1, p + 1)), scalar=True, use_f=False
+    )
+    return float(test.pvalue), p, d_max
+
+
+def _granger_line(y, x) -> str:
+    """Both Granger tests of "x does not cause y", as one line."""
+    p, lags, diff = granger_pvalue(y, x)
+    how = "first differences" if diff else "levels"
+    ty, p_ty, d_max = toda_yamamoto_pvalue(y, x)
+    return (
+        f"p={p:.3f} ({lags} lag(s), {how}); Toda-Yamamoto p={ty:.3f} "
+        f"({p_ty} lag(s) + {d_max} extra)"
+    )
+
+
+def granger_summary(df: pd.DataFrame, exog_df: pd.DataFrame) -> str:
+    """Granger test of each exogenous column against y, per series."""
+    data = df.merge(exog_df, on=["unique_id", "ds"])
+    cols = [c for c in exog_df.columns if c not in ("unique_id", "ds")]
+    lines = ['Granger causality (null: "x does not cause y"):']
+    for uid, s in data.groupby("unique_id", sort=False):
+        for c in cols:
+            lines.append(f"{uid}: {c} {_granger_line(s['y'], s[c])}")
+    return "\n".join(lines)
+
+
+def granger_pairs(df: pd.DataFrame) -> str:
+    """Granger test of every ordered pair of series of a panel observed on
+    the same dates ("b does not cause a")."""
+    wide = df.pivot(index="ds", columns="unique_id", values="y")
+    lines = ['Granger causality between the series (null: "b does not cause a"):']
+    for a in wide.columns:
+        for b in wide.columns:
+            if a != b:
+                lines.append(f"{b} -> {a}: {_granger_line(wide[a], wide[b])}")
+    return "\n".join(lines)

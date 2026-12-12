@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Timestral(_Timestral, Forecaster):
     supported_targets = frozenset({"mean"})
+    exogenous = True
 
 
 class TimestralVol(LogVarianceForecaster):

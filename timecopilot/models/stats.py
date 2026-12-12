@@ -68,7 +68,10 @@ def run_statsforecast_model(
     freq: str,
     level: list[int | float] | None,
     quantiles: list[float] | None,
+    X_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
+    """Forecast with one statsforecast model. With `X_df` (future values of
+    the exogenous columns of `df`), the model uses them as regressors."""
     # Use n_jobs=1 when running in a daemon process (e.g. Dask/Fugue worker)
     # to avoid "daemonic processes are not allowed to have children"
     n_jobs = 1 if current_process().daemon else -1
@@ -81,12 +84,26 @@ def run_statsforecast_model(
         ),
     )
     qc = QuantileConverter(level=level, quantiles=quantiles)
-    fcst_df = sf.forecast(df=df, h=h, level=qc.level)
+    fcst_df = sf.forecast(df=df, h=h, level=qc.level, X_df=X_df)
     fcst_df = qc.maybe_convert_level_to_quantiles(
         df=fcst_df,
         models=[model.alias],
     )
     return fcst_df
+
+
+def _with_exog(
+    df: pd.DataFrame, X_df: pd.DataFrame | None, futr_exog_list: list[str] | None
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """The history and future frames of a statsforecast model that takes
+    exogenous regressors: the series alone without `X_df`, else the series
+    and the exogenous columns named in `futr_exog_list` (default: all the
+    columns of `X_df`)."""
+    keys = ["unique_id", "ds"]
+    if X_df is None:
+        return df[[*keys, "y"]], None
+    cols = futr_exog_list or [c for c in X_df.columns if c not in keys]
+    return df[[*keys, "y", *cols]], X_df[keys + cols]
 
 
 class ADIDA(Forecaster):
@@ -298,6 +315,32 @@ class AutoARIMA(Forecaster):
         self.alias = alias
         self.prediction_intervals = prediction_intervals
 
+    selects_specification = True
+    exogenous = True
+    """statsforecast's ARIMA takes exogenous regressors (ARIMAX)."""
+
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "FixedSpecification":
+        """The ARIMA order chosen by AutoARIMA on y, as a fixed-order ARIMA.
+        With X (exogenous regressors), the order is that of the regression
+        errors (regression with ARIMA errors)."""
+        season_length = self._maybe_get_seasonality(freq)
+        fit = self.statsforecast_model(season_length).fit(np.asarray(y, float), X)
+        # statsforecast keeps the order as R's arima does: (p, q, P, Q, s, d, D)
+        p, q, P, Q, s, d, D = fit.model_["arma"]
+        coef = fit.model_["coef"]
+        spec = {"order": (p, d, q), "seasonal_order": (P, D, Q), "season_length": s}
+        model = _ARIMA(
+            **spec,
+            include_mean="intercept" in coef,
+            include_drift="drift" in coef,
+            blambda=self.blambda,
+            biasadj=self.biasadj,
+            alias=self.alias,
+        )
+        return FixedSpecification(model, spec)
+
     def statsforecast_model(self, season_length: int) -> _AutoARIMA:
         """The statsforecast AutoARIMA, with this wrapper's settings."""
         return _AutoARIMA(
@@ -342,6 +385,8 @@ class AutoARIMA(Forecaster):
         freq: str | None = None,
         level: list[int | float] | None = None,
         quantiles: list[float] | None = None,
+        X_df: pd.DataFrame | None = None,
+        futr_exog_list: list[str] | None = None,
     ) -> pd.DataFrame:
         """Generate forecasts for time series data using the model.
 
@@ -391,6 +436,7 @@ class AutoARIMA(Forecaster):
         """
         inferred_freq = self._maybe_infer_freq(df, freq)
         season_length = self._maybe_get_seasonality(inferred_freq)
+        df, X_df = _with_exog(df, X_df, futr_exog_list)
         fcst_df = run_statsforecast_model(
             model=self.statsforecast_model(season_length),
             df=df,
@@ -398,6 +444,7 @@ class AutoARIMA(Forecaster):
             freq=inferred_freq,
             level=level,
             quantiles=quantiles,
+            X_df=X_df,
         )
         return fcst_df
 
@@ -432,6 +479,19 @@ class AutoCES(Forecaster):
         self.model = model
         self.alias = alias
         self.prediction_intervals = prediction_intervals
+
+    selects_specification = True
+
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "FixedSpecification":
+        """The CES type chosen on y (N, S, P or F), kept fixed."""
+        season_length = self._maybe_get_seasonality(freq)
+        fit = _AutoCES(season_length=season_length, model=self.model).fit(
+            np.asarray(y, float)
+        )
+        spec = {"model": fit.model_["seasontype"], "season_length": season_length}
+        return FixedSpecification(_AutoCES(**spec, alias=self.alias), spec)
 
     def forecast(
         self,
@@ -540,6 +600,30 @@ class AutoETS(Forecaster):
         self.phi = phi
         self.alias = alias
         self.prediction_intervals = prediction_intervals
+
+    selects_specification = True
+
+    def fixed_specification(
+        self, y: np.ndarray, freq: str, X: np.ndarray | None = None
+    ) -> "FixedSpecification":
+        """The ETS components chosen on y (error, trend, season, damping),
+        kept fixed: a fully specified model has nothing left to choose."""
+        season_length = self._maybe_get_seasonality(freq)
+        fit = _AutoETS(
+            season_length=season_length,
+            model=self.model,
+            damped=self.damped,
+            phi=self.phi,
+        ).fit(np.asarray(y, float))
+        error, trend, season, damped = fit.model_["components"]
+        spec = {
+            "model": error + trend + season,
+            "damped": damped == "D",
+            "season_length": season_length,
+        }
+        return FixedSpecification(
+            _AutoETS(**spec, phi=self.phi, alias=self.alias), spec
+        )
 
     def forecast(
         self,
@@ -830,13 +914,24 @@ def _persistence(vol: str, power: float, params: dict) -> float:
     return total("alpha") + total("beta") + total("gamma") / 2
 
 
-def _arch_fit(res, spec: dict) -> VolatilityFit:
+def _inference(res) -> dict:
+    """Standard errors and p-values of an arch result, as VolatilityFit fields.
+    arch's default covariance is the robust one (Bollerslev-Wooldridge)."""
+    return {
+        "std_errors": {k: float(v) for k, v in res.std_err.items()},
+        "pvalues": {k: float(v) for k, v in res.pvalues.items()},
+    }
+
+
+def _arch_fit(res, spec: dict, mean_forecast=()) -> VolatilityFit:
     """The VolatilityFit of an estimated arch model."""
     params = {k: float(v) for k, v in res.params.items()}
     return VolatilityFit(
         params=params,
         dist=spec["dist"],
         persistence=_persistence(spec["vol"], spec["power"], params),
+        mean_forecast=tuple(float(m) for m in mean_forecast),
+        **_inference(res),
     )
 
 
@@ -914,7 +1009,8 @@ class GARCH(VolatilityForecaster):
             random_state=np.random.RandomState(0),
             reindex=False,
         )
-        self._last_fit = _arch_fit(res, spec)
+        mean = () if self.mean == "Zero" else fcst.mean.to_numpy()[-1]
+        self._last_fit = _arch_fit(res, spec, mean)
         return fcst.variance.to_numpy()[-1]
 
 
@@ -981,6 +1077,94 @@ class HARCH(GARCH):
         )
 
 
+class ARGARCH(GARCH):
+    """AR(1)-GARCH(1,1): constant plus first-order autoregression in the mean
+    of the returns, GARCH(1,1) variance (arch ARX mean)."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self, lags: int = 1, dist: str = "t", alias: str = "ARGARCH", **kwargs
+    ):
+        super().__init__(mean="AR", lags=lags, dist=dist, alias=alias, **kwargs)
+
+
+class HARGARCH(GARCH):
+    """HAR-GARCH(1,1): the mean of the returns depends on their averages over
+    1, 5 and 22 days (arch HARX mean, Corsi's lags), GARCH(1,1) variance."""
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(
+        self,
+        lags: list[int] | None = None,
+        dist: str = "t",
+        alias: str = "HARGARCH",
+        **kwargs,
+    ):
+        super().__init__(
+            mean="HAR", lags=lags or [1, 5, 22], dist=dist, alias=alias, **kwargs
+        )
+
+
+class GARCHInMean(VolatilityForecaster):
+    """GARCH(1,1)-in-mean (Engle, Lilien and Robins, 1987): the expected
+    return is c + kappa * sigma**2, a risk premium (arch ARCHInMean).
+
+    arch estimates the model but does not forecast it: the variance path is
+    forecast by arch's own GARCH process (`volatility.forecast`) from the
+    estimated parameters and residuals, and the mean follows from it.
+    """
+
+    supported_targets = frozenset({"variance"})
+
+    def __init__(self, form: str = "var", dist: str = "t", alias: str = "GARCHInMean"):
+        """
+        Args:
+            form (str): "var" (kappa * sigma**2), "vol" (kappa * sigma) or
+                "log" (kappa * log sigma**2), as in arch.
+            dist (str): Innovations: "normal", "t", "skewt", "ged".
+            alias (str): Name of the forecast column.
+        """
+        self.form = form
+        self.dist = dist
+        self.alias = alias
+
+    def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
+        model = arch_univariate.ARCHInMean(
+            y,
+            volatility=arch_univariate.GARCH(),
+            distribution=_ARCH_DISTS[self.dist](),
+            form=self.form,
+        )
+        res = model.fit(disp="off", show_warning=False)
+        if res.convergence_flag != 0:
+            raise RuntimeError(f"{self.alias} estimation did not converge")
+        vol = model.volatility
+        n_mean = model.num_params
+        vol_params = res.params.iloc[n_mean : n_mean + vol.num_params].to_numpy()
+        resid = np.asarray(res.resid)
+        variance = vol.forecast(
+            vol_params,
+            resid,
+            vol.backcast(resid),
+            vol.variance_bounds(resid),
+            start=len(y) - 1,
+            horizon=h,
+        ).forecasts[-1]
+        premium = {"var": variance, "vol": np.sqrt(variance), "log": np.log(variance)}
+        mean = res.params["Const"] + res.params["kappa"] * premium[self.form]
+        params = {k: float(v) for k, v in res.params.items()}
+        self._last_fit = VolatilityFit(
+            params=params,
+            dist=self.dist,
+            persistence=params["alpha[1]"] + params["beta[1]"],
+            mean_forecast=tuple(float(m) for m in mean),
+            **_inference(res),
+        )
+        return variance
+
+
 # arch distribution class of each `dist` name of arch_model.
 _ARCH_DISTS = {
     "normal": arch_univariate.Normal,
@@ -1034,7 +1218,10 @@ class ArchVolatility(VolatilityForecaster):
             raise RuntimeError(f"{self.alias} estimation did not converge")
         params = {k: float(v) for k, v in res.params.items()} or self._fixed_params()
         self._last_fit = VolatilityFit(
-            params=params, dist=self.dist, persistence=self._persistence(params)
+            params=params,
+            dist=self.dist,
+            persistence=self._persistence(params),
+            **(_inference(res) if len(res.params) else {}),
         )
         return res.forecast(horizon=h, reindex=False).variance.to_numpy()[-1]
 
@@ -1284,7 +1471,11 @@ class StochVol(VolatilityForecaster):
         names = list(model.param_names)
         params = {k: float(v) for k, v in zip(names, res.params, strict=True)}
         self._last_fit = VolatilityFit(
-            params=params, dist="normal", persistence=params["ar.L1"]
+            params=params,
+            dist="normal",
+            persistence=params["ar.L1"],
+            std_errors=dict(zip(names, map(float, res.bse), strict=True)),
+            pvalues=dict(zip(names, map(float, res.pvalues), strict=True)),
         )
         # E[sigma**2] = exp(mean + var / 2) for a normal log(sigma**2), with
         # var the forecast variance of the state (without the noise log(eps**2)).
@@ -1746,15 +1937,36 @@ class ZeroModel(Forecaster):
         return fcst_df
 
 
-class _StatsForecastLevel:
-    """A statsforecast model run like a level model of TimeCopilot."""
+class FixedSpecification(Forecaster):
+    """A statsforecast model whose specification is set: what an Auto model
+    becomes once it has chosen (see `Forecaster.fixed_specification`). It
+    only re-estimates the coefficients at each fit."""
 
-    def __init__(self, model: StatsForecastModel):
+    def __init__(self, model: StatsForecastModel, specification: dict):
         self.model = model
         self.alias = model.alias
+        self.specification = specification
+        """What was chosen (e.g. {"order": (1, 1, 1), ...}), for the report."""
 
-    def forecast(self, df: pd.DataFrame, h: int, freq: str | None = None):
-        return run_statsforecast_model(self.model, df, h, freq, None, None)
+    def forecast(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        level: list[int | float] | None = None,
+        quantiles: list[float] | None = None,
+        X_df: pd.DataFrame | None = None,
+        futr_exog_list: list[str] | None = None,
+    ) -> pd.DataFrame:
+        freq = self._maybe_infer_freq(df, freq)
+        df, X_df = _with_exog(df, X_df, futr_exog_list)
+        return run_statsforecast_model(
+            self.model, df, h, freq, level, quantiles, X_df=X_df
+        )
+
+    def supports_native_futr_exog(self) -> bool:
+        """True for the models of statsforecast that take regressors (ARIMA)."""
+        return isinstance(self.model, _ARIMA)
 
 
 class AutoARIMAVol(LogVarianceForecaster):
@@ -1772,29 +1984,10 @@ class AutoARIMAVol(LogVarianceForecaster):
     def __init__(self, alias: str = "AutoARIMAVol", context: int = 1024, **kwargs):
         super().__init__(AutoARIMA(**kwargs), alias, context)
 
-    def _daily_model(self, z: np.ndarray) -> _StatsForecastLevel:
-        season_length = self.base._maybe_get_seasonality("D")
-        fit = self.base.statsforecast_model(season_length).fit(z[-self.context :])
-        # statsforecast keeps the order as R's arima does: (p, q, P, Q, s, d, D)
-        p, q, P, Q, s, d, D = fit.model_["arma"]
-        coef = fit.model_["coef"]
-        self.selected_order_ = {
-            "order": (p, d, q),
-            "seasonal_order": (P, D, Q),
-            "season_length": s,
-        }
-        return _StatsForecastLevel(
-            _ARIMA(
-                order=(p, d, q),
-                seasonal_order=(P, D, Q),
-                season_length=s,
-                include_mean="intercept" in coef,
-                include_drift="drift" in coef,
-                blambda=self.base.blambda,
-                biasadj=self.base.biasadj,
-                alias=self.base.alias,
-            )
-        )
+    def _daily_model(self, z: np.ndarray) -> FixedSpecification:
+        fixed = self.base.fixed_specification(z[-self.context :], "D")
+        self.selected_order_ = fixed.specification
+        return fixed
 
 
 class AutoETSVol(LogVarianceForecaster):

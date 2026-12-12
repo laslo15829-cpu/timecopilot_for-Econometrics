@@ -15,7 +15,7 @@
         - plot_tool(plot_type="forecast"): Shows forecast vs actual values
         - plot_tool(plot_type="series"): Shows the raw time series data  
         - plot_tool(plot_type="anomalies"): Shows detected anomalies highlighted
-        - plot_tool(plot_type="both"): Shows both forecasts and anomalies in subplots
+        - plot_tool(plot_type="both"): Forecast with the anomalies marked
         - plot_tool(plot_type="raw"): Alternative to "series" for raw data
 
         The plot tool automatically handles different environments (tmux, terminal, 

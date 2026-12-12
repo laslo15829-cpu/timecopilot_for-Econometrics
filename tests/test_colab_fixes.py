@@ -1,5 +1,8 @@
 """Fixes found by the Colab run of PR 11 (US macro data, Gemini)."""
 
+import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -17,6 +20,8 @@ from timecopilot.models.econometrics import (
     var_max_lags,
 )
 from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
+
+sys.path.insert(0, str(Path(__file__).parent))
 
 
 def _panel() -> pd.DataFrame:
@@ -94,3 +99,36 @@ def test_input_ljung_box_runs_on_the_differences_of_a_unit_root():
     lags = int(walk_line.split("ljungbox (lag ")[1].split(",")[0])
     expected = acorr_ljungbox(np.diff(walk), lags=[lags])["lb_pvalue"].iloc[0]
     assert f"p={expected:.3g}" in walk_line
+
+
+def test_features_of_each_series_are_its_own():
+    # Colab cell 7: the three series showed the features of the whole panel
+    from test_end_to_end import _llm  # noqa: PLC0415
+
+    from timecopilot.agent import TimeCopilot
+    from timecopilot.models.stats import SeasonalNaive
+
+    rng = np.random.default_rng(0)
+    ds = pd.date_range("2000-01-01", periods=120, freq="MS")
+    df = pd.concat(
+        [
+            pd.DataFrame({"unique_id": "noise", "ds": ds, "y": rng.normal(size=120)}),
+            pd.DataFrame(
+                {"unique_id": "walk", "ds": ds, "y": rng.normal(size=120).cumsum()}
+            ),
+        ],
+        ignore_index=True,
+    )
+    tc = TimeCopilot(
+        llm=_llm(
+            ["SeasonalNaive"],
+            "SeasonalNaive",
+            first_args={"features": ["series_length", "acf_features"]},
+        ),
+        forecasters=[SeasonalNaive()],
+    )
+    tc.analyze(df, h=6, freq="MS", seasonality=12)
+    feats = tc.features_df
+    n = len(mean.history(tc.dataset)) // 2
+    assert (feats["series_length"] == n).all()
+    assert feats.loc["walk", "x_acf1"] > 0.8 > abs(feats.loc["noise", "x_acf1"])

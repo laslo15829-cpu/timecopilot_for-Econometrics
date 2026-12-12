@@ -1126,9 +1126,10 @@ class TimeCopilot:
             history = get_target(ctx.deps.target).history(ctx.deps)
             features_dfs = []
             for uid in history["unique_id"].unique():
+                # one series at a time: _get_feats reads every row it is given
                 features_df_uid = _get_feats(
                     index=uid,
-                    ts=history,
+                    ts=history[history["unique_id"] == uid],
                     features=callable_features,
                     freq=ctx.deps.seasonality,
                 )

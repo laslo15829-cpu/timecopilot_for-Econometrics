@@ -1,6 +1,7 @@
 import re
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -1434,6 +1435,15 @@ class TimeCopilot:
         for field, text in spec.factual_text(result).items():
             setattr(result.output, field, text)
         result.report = spec.report(result)
+        # result.plot(): the series, the forecast of the selected model and
+        # its anomalies (VaR backtest for the variance), by the target's plot
+        result.plot = partial(
+            spec.plot,
+            self.dataset.df,
+            result.fcst_df,
+            [result.output.selected_model],
+            result.anomalies_df,
+        )
         if self.dataset.target_note:
             result.report = f"> {self.dataset.target_note}\n\n{result.report}"
         return result

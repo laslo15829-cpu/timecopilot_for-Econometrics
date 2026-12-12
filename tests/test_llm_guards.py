@@ -134,6 +134,49 @@ def test_query_answer_with_an_invented_number_is_fixed():
     assert answer == "GARCH is best." + DROPPED_NOTE.format(n=1)
 
 
+def test_mislabelled_quantity_is_dropped_from_the_query_answer():
+    """A variance quoted as a volatility (seen with Gemini on the CAC 40) has
+    a real number under a wrong name: the label check removes the sentence;
+    the same number called a variance stays."""
+    from timecopilot.agent import MISLABELLED_NOTE
+
+    tc = _variance_run()
+    var = tc.fcst_df["GARCH"].iloc[0]
+    sigma = tc.fcst_df["GARCH-sigma"].iloc[0]
+    wrong = f"The volatility forecast is {var:.4f}."
+    right = f"The variance forecast is {var:.4f}, a volatility of {sigma:.4f}."
+    answer, _ = _ask(tc, [f"GARCH is best. {wrong} {right}"])
+    assert answer == f"GARCH is best. {right}" + MISLABELLED_NOTE.format(n=1)
+
+
+def test_label_check_reads_the_forecast_columns():
+    import pandas as pd
+
+    from timecopilot.agent import _mislabelled_sentences
+
+    fcst = pd.DataFrame(
+        {
+            "unique_id": "a",
+            "ds": pd.date_range("2024-01-01", periods=2),
+            "TARCH": [0.984274, 1.059806],
+            "TARCH-mean": [0.0, 0.0],
+            "TARCH-sigma": [0.992106, 1.029469],
+            "TARCH-VaR-99": [2.550304, 2.646350],
+            "TARCH-ES-99": [3.282729, 3.406357],
+        }
+    )
+    text = (
+        "The volatility ranges from 0.984 to 1.060. The sigma is 0.992. "
+        "The 99% VaR is 2.55 and the ES 3.28. The VaR is 3.28. "
+        "TARCH has a QLIKE of 0.7341."
+    )
+    assert _mislabelled_sentences(text, fcst, "variance") == [
+        "The volatility ranges from 0.984 to 1.060.",
+        "The VaR is 3.28.",
+    ]
+    assert _mislabelled_sentences(text, fcst, "mean") == []
+
+
 # --- Sources of the number guard ---------------------------------------------
 
 

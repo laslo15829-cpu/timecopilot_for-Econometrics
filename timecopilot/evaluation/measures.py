@@ -399,3 +399,275 @@ def granger_pairs(df: pd.DataFrame) -> str:
             if a != b:
                 lines.append(f"{b} -> {a}: {_granger_line(wide[a], wide[b])}")
     return "\n".join(lines)
+
+
+# --- residual analysis ---------------------------------------------------------
+
+RESIDUAL_LAGS = 10
+"""Lags of the Ljung-Box and ARCH-LM tests of the residuals, at most n / 5 (the
+same textbook rule as the input diagnostics)."""
+
+MAX_WHITE_REGRESSORS = 5
+"""White's test regresses the squared residuals on the regressors, their
+squares and cross products: beyond 5 regressors (20 terms with the constant)
+it loses its power on the samples of this tool, and only Breusch-Pagan runs."""
+
+
+def _heteroskedasticity(out: dict, e: np.ndarray, X: np.ndarray) -> None:
+    """Breusch-Pagan, and White up to MAX_WHITE_REGRESSORS (statsmodels)."""
+    from statsmodels.stats.diagnostic import het_breuschpagan, het_white
+
+    bp = het_breuschpagan(e, X)
+    out["breusch_pagan"] = (float(bp[0]), float(bp[1]))
+    if 1 < X.shape[1] <= MAX_WHITE_REGRESSORS + 1:
+        wh = het_white(e, X)
+        out["white"] = (float(wh[0]), float(wh[1]))
+
+
+def residual_tests(
+    resid,
+    regressors=None,
+    standardized: bool = False,
+    ols: bool = False,
+    n_params: int = 0,
+    lags: int | None = None,
+    ordered: bool = True,
+) -> dict[str, tuple[float, float]]:
+    """Tests of the residuals of an estimated model, {name: (statistic,
+    p-value)} (p-value nan for Durbin-Watson, which has no p-value in
+    statsmodels). All from statsmodels and scipy:
+
+    - ljungbox: no autocorrelation left (Ljung-Box);
+    - ljungbox_squared: no autocorrelation of the squares (McLeod-Li);
+    - arch_lm: no ARCH effect left (Engle's LM test);
+    - jarque_bera: normality;
+    - durbin_watson: first-order autocorrelation (raw residuals only);
+    - breusch_pagan and white: homoskedasticity against the regressors (when
+      the model has regressors; `regressors` holds the constant);
+    - cusum: stable coefficients (Ploberger-Kramer CUSUM of least-squares
+      residuals, `ols` only).
+
+    `standardized`: residuals divided by their conditional standard deviation
+    (variance models), for which the test of the squares and the ARCH-LM test
+    check that the model captured the clustering."""
+    from statsmodels.stats.diagnostic import (
+        acorr_ljungbox,
+        breaks_cusumolsresid,
+        het_arch,
+    )
+    from statsmodels.stats.stattools import durbin_watson
+
+    e = np.asarray(resid, dtype=float)
+    keep = np.isfinite(e)
+    e = e[keep]
+    lags = lags or max(1, min(RESIDUAL_LAGS, len(e) // 5))
+    out = {}
+    if not ordered:
+        # stacked panel residuals: no time order, only the tests that need none
+        jb = stats.jarque_bera(e)
+        out["jarque_bera"] = (float(jb.statistic), float(jb.pvalue))
+        if regressors is not None:
+            _heteroskedasticity(out, e, np.asarray(regressors, dtype=float)[keep])
+        return out
+    for name, series in (("ljungbox", e), ("ljungbox_squared", e**2)):
+        lb = acorr_ljungbox(series, lags=[lags])
+        out[name] = (float(lb["lb_stat"].iloc[0]), float(lb["lb_pvalue"].iloc[0]))
+    lm, lm_p, _, _ = het_arch(e, nlags=lags)
+    out["arch_lm"] = (float(lm), float(lm_p))
+    jb = stats.jarque_bera(e)
+    out["jarque_bera"] = (float(jb.statistic), float(jb.pvalue))
+    if not standardized:
+        out["durbin_watson"] = (float(durbin_watson(e)), float("nan"))
+    if regressors is not None:
+        _heteroskedasticity(out, e, np.asarray(regressors, dtype=float)[keep])
+    if ols:
+        stat, p, _ = breaks_cusumolsresid(e, ddof=n_params)
+        out["cusum"] = (float(stat), float(p))
+    return out
+
+
+RESIDUAL_NULLS = {
+    "ljungbox": "no autocorrelation",
+    "ljungbox_squared": "no autocorrelation of the squares",
+    "arch_lm": "no ARCH effect",
+    "jarque_bera": "normality",
+    "breusch_pagan": "homoskedasticity",
+    "white": "homoskedasticity",
+    "cusum": "stable coefficients",
+    "driscoll_kraay": "zero coefficient, Driscoll-Kraay standard errors",
+    "wild_bootstrap": "zero coefficient, wild cluster bootstrap",
+    "poolability": "no fixed effects",
+}
+"""Null hypothesis of each residual test, for the text."""
+
+
+# --- out-of-sample forecast errors -------------------------------------------
+
+
+def _mincer_zarnowitz(y: np.ndarray, f: np.ndarray, lags: int) -> float:
+    """p-value of a = 0 and b = 1 in y = a + b * f (Newey-West standard
+    errors); nan when the forecast does not vary (a constant forecast, e.g.
+    ConstantVariance or ZeroModel, leaves b unidentified)."""
+    if np.ptp(f) == 0:
+        return float("nan")
+    mz = _hac_ols(y, np.column_stack([np.ones(len(f)), f]), lags)
+    return float(mz.wald_test((np.eye(2), np.array([0.0, 1.0])), scalar=True).pvalue)
+
+
+def _hac_ols(y: np.ndarray, X: np.ndarray, lags: int):
+    """OLS with Newey-West (HAC) standard errors (statsmodels)."""
+    import statsmodels.api as sm
+
+    return sm.OLS(y, X).fit(cov_type="HAC", cov_kwds={"maxlags": max(lags, 1)})
+
+
+def error_tests(y, forecast, h: int = 1) -> dict[str, float]:
+    """Tests of out-of-sample forecasts of the mean, with Newey-West standard
+    errors over h - 1 lags (the errors of an h-step forecast overlap):
+
+    - bias: mean error, and the p-value of "the mean error is 0";
+    - mincer_zarnowitz: p-value of the joint test a = 0 and b = 1 in
+      y = a + b * forecast + e (Mincer and Zarnowitz, 1969): an efficient
+      forecast is neither biased nor too timid nor too bold."""
+    y = np.asarray(y, dtype=float)
+    f = np.asarray(forecast, dtype=float)
+    keep = np.isfinite(y) & np.isfinite(f)
+    y, f = y[keep], f[keep]
+    e = y - f
+    bias = _hac_ols(e, np.ones((len(e), 1)), h - 1)
+    return {
+        "bias": float(e.mean()),
+        "bias_pvalue": float(bias.pvalues[0]),
+        "mincer_zarnowitz_pvalue": _mincer_zarnowitz(y, f, h - 1),
+    }
+
+
+def variance_error_tests(returns, variance, lags: int = RESIDUAL_LAGS) -> dict:
+    """Calibration tests of one-step-ahead variance forecasts on the realized
+    returns:
+
+    - z2_mean: mean of the squared standardized returns r^2 / variance, 1 for
+      a well-scaled forecast, and the p-value of "it is 1" (Newey-West);
+    - ljungbox_z2: p-value of "no autocorrelation of r^2 / variance" (the
+      forecast left no volatility clustering).
+
+    No Mincer-Zarnowitz regression of r^2 on the variance: with daily
+    squared returns as the proxy and fat tails it rejects a correct model
+    about one time in eight at 5% (simulation in the PR 12 guide)."""
+    from statsmodels.stats.diagnostic import acorr_ljungbox
+
+    r = np.asarray(returns, dtype=float)
+    v = np.asarray(variance, dtype=float)
+    keep = np.isfinite(r) & np.isfinite(v) & (v > 0)
+    r, v = r[keep], v[keep]
+    z2 = r**2 / v
+    scale = _hac_ols(z2 - 1.0, np.ones((len(z2), 1)), lags)
+    lb = acorr_ljungbox(z2, lags=[max(1, min(lags, len(z2) // 5))])
+    return {
+        "z2_mean": float(z2.mean()),
+        "z2_mean_pvalue": float(scale.pvalues[0]),
+        "ljungbox_z2_pvalue": float(lb["lb_pvalue"].iloc[0]),
+    }
+
+
+def error_table(cv_df: pd.DataFrame, models, tests) -> pd.DataFrame:
+    """`tests(y, forecast)` (error_tests or variance_error_tests) applied to
+    the forecasts of every model of the comparison, one row per model."""
+    return pd.DataFrame([{"model": m, **tests(cv_df["y"], cv_df[m])} for m in models])
+
+
+# --- input tests of the estimation task -----------------------------------------
+
+UNIT_ROOT_TESTS = ("ADF", "PhillipsPerron", "DFGLS", "ZivotAndrews", "KPSS")
+"""The unit-root tests of arch run on each series (null: unit root, except
+KPSS: stationarity; Zivot-Andrews allows one break in the level and trend)."""
+
+
+def unit_root_pvalues(y) -> dict[str, float]:
+    """p-value of each test of UNIT_ROOT_TESTS (arch.unitroot, lags by AIC)."""
+    import arch.unitroot as ur
+
+    y = np.asarray(y, dtype=float)
+    return {name: float(getattr(ur, name)(y).pvalue) for name in UNIT_ROOT_TESTS}
+
+
+BREAK_TRIMMING = 0.15
+"""Smallest share of the sample between two breaks (Bai and Perron, 2003)."""
+
+MAX_BREAKS = 5
+"""Most breaks searched (Bai and Perron's usual maximum)."""
+
+
+def structural_breaks(y, regressors=None) -> list[int]:
+    """Positions of the breaks in the coefficients of y = X b + e (X: the
+    constant and the regressors), Bai-Perron's global minimum of the sum of
+    squared residuals by dynamic programming (ruptures Dynp, linear cost),
+    the number of breaks chosen by BIC up to MAX_BREAKS, at least
+    BREAK_TRIMMING of the sample between two breaks. Bai and Perron's sup-F
+    tests have no maintained Python implementation: the number is chosen by
+    the information criterion, one of their two methods."""
+    import ruptures as rpt
+
+    y = np.asarray(y, dtype=float)
+    n = len(y)
+    X = np.ones((n, 1))
+    if regressors is not None:
+        X = np.column_stack([X, np.asarray(regressors, dtype=float)])
+    k = X.shape[1]
+    min_size = max(int(BREAK_TRIMMING * n), k + 1)
+    max_breaks = min(MAX_BREAKS, n // min_size - 1)
+    if max_breaks < 1:
+        return []
+    algo = rpt.Dynp(model="linear", min_size=min_size, jump=1).fit(
+        np.column_stack([y, X])
+    )
+
+    def bic(bkps: list[int]) -> float:
+        ssr = algo.cost.sum_of_costs(bkps)
+        m = len(bkps) - 1
+        return n * np.log(ssr / n) + ((m + 1) * k + m) * np.log(n)
+
+    best = [n]
+    for m in range(1, max_breaks + 1):
+        bkps = algo.predict(n_bkps=m)
+        if bic(bkps) < bic(best):
+            best = bkps
+    return best[:-1]
+
+
+def vif(regressors, names) -> dict[str, float]:
+    """Variance inflation factor of each regressor (statsmodels, with a
+    constant): above 10, the usual threshold, its coefficient is imprecise
+    because the other regressors almost explain it."""
+    from statsmodels.stats.outliers_influence import variance_inflation_factor
+
+    X = np.column_stack([np.ones(len(regressors)), np.asarray(regressors, float)])
+    return {
+        name: float(variance_inflation_factor(X, j + 1)) for j, name in enumerate(names)
+    }
+
+
+def johansen_ranks(Y, det_order: int = 0) -> dict[str, int]:
+    """Cointegration rank of the series side by side at 5%, by Johansen's trace
+    and maximum eigenvalue tests (statsmodels coint_johansen; constant term:
+    det_order 0), with the lags in differences chosen by AIC up to Schwert's
+    maximum lag (statsmodels select_order, as the VECM model does)."""
+    from statsmodels.tsa.vector_ar.vecm import coint_johansen, select_order
+
+    from ..models.econometrics import schwert_lags
+
+    Y = np.asarray(Y, dtype=float)
+    lags = select_order(Y, maxlags=schwert_lags(len(Y)), deterministic="ci").aic
+    res = coint_johansen(Y, det_order, max(int(lags), 1))
+    column = 1  # critical values at 90%, 95%, 99%
+
+    def rank(stats_, crit):
+        r = 0
+        while r < len(stats_) and stats_[r] > crit[r, column]:
+            r += 1
+        return r
+
+    return {
+        "trace": rank(res.lr1, res.cvt),
+        "max_eigenvalue": rank(res.lr2, res.cvm),
+    }

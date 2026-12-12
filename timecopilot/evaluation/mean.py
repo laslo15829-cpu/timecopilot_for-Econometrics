@@ -10,14 +10,21 @@ from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
+from ..models.utils.design import Design
 from . import estimation
 from .measures import (
     check_no_nan,
     dm_summary,
+    error_table,
+    error_tests,
     granger_pairs,
     granger_summary,
     integration_order,
+    johansen_ranks,
     mcs_summary,
+    structural_breaks,
+    unit_root_pvalues,
+    vif,
 )
 
 BASELINE = "SeasonalNaive"
@@ -138,18 +145,25 @@ def joint(dataset) -> bool:
 
 def usable(dataset, models) -> tuple[list, str]:
     """The models that can run on the dataset, and a note on those left out
-    (the multivariate models without a joint panel)."""
-    if joint(dataset):
-        return list(models), ""
-    out = [m.alias for m in models if m.multivariate]
-    kept = [m for m in models if not m.multivariate]
-    note = (
-        f"Left out: {', '.join(out)} (multivariate models need at least two "
-        "series observed on the same dates)."
-        if out
-        else ""
-    )
-    return kept, note
+    (the estimators that do not forecast; the multivariate models without a
+    joint panel)."""
+    notes = []
+    estimators = [m.alias for m in models if not m.forecasts]
+    if estimators:
+        notes.append(
+            f"Left out: {', '.join(estimators)} (estimators that do not "
+            "forecast: see TimeCopilot.estimate)."
+        )
+    kept = [m for m in models if m.forecasts]
+    if not joint(dataset):
+        out = [m.alias for m in kept if m.multivariate]
+        kept = [m for m in kept if not m.multivariate]
+        if out:
+            notes.append(
+                f"Left out: {', '.join(out)} (multivariate models need at least "
+                "two series observed on the same dates)."
+            )
+    return kept, " ".join(notes)
 
 
 def _joint_cross_validation(dataset, models, df, kwargs) -> pd.DataFrame:
@@ -270,9 +284,27 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
         granger_pairs(train) if any(m.multivariate for m in models) else "",
         dm_summary(sel, eval_df, aliases, BASELINE, dataset.h, losses=losses),
         mcs_summary(sel, aliases, losses=losses),
+        error_text(sel, aliases, dataset.h),
         diagnostics(train, dataset.seasonality),
     ]
     return eval_df, cv, "\n".join(filter(None, note))
+
+
+ERRORS_HEAD = (
+    "Out-of-sample forecast errors of every model, scaled by the in-sample "
+    "MAE of the seasonal naive method so that the series can be pooled "
+    "(null hypotheses: unbiased; Mincer-Zarnowitz a=0 and b=1; Newey-West "
+    "standard errors over h-1 lags; indicative on few windows, where these "
+    "tests reject too often):"
+)
+
+
+def error_text(cv: pd.DataFrame, models: list[str], h: int) -> str:
+    """Bias and Mincer-Zarnowitz tests of every model on the comparison
+    windows (measures.error_tests), as a table in text."""
+    scaled = cv.assign(**{c: cv[c] / cv["scale"] for c in ["y", *models]})
+    table = error_table(scaled, models, partial(error_tests, h=h))
+    return ERRORS_HEAD + "\n" + table.to_string(index=False, float_format="%.3g")
 
 
 def after_choice(cv: pd.DataFrame | None, model: str) -> str:
@@ -465,17 +497,59 @@ def plot(df, fcst_df, models, anomalies_df=None):
     )
 
 
-def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
+def estimate(
+    df: pd.DataFrame, h: int, freq: str, models, design: Design | None = None
+) -> tuple:
     """Estimation of the mean on all the data (no forecast evaluation): the
     exogenous columns of `df` enter the models tagged `exogenous` as
     contemporaneous regressors (no lag by h: nothing is forecast). The
     multivariate models estimate the series jointly when there are at least
     two on the same dates. Returns the table and the notes (estimation)."""
-    table, notes = estimation.estimate_models(df, h, freq, models)
+    table, notes, residuals = estimation.estimate_models(df, h, freq, models, design)
     cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
     if cols:
         notes.append(
             "Exogenous regressors, in this order (statsmodels names them by "
             f"position: x1 or x0.L0 for the first): {', '.join(cols)}."
         )
-    return table, notes
+    return table, [*notes, *input_tests(df, cols)], residuals
+
+
+def input_tests(df: pd.DataFrame, cols: list[str]) -> list[str]:
+    """Tests of the data of the estimation, per series: the unit-root tests
+    (arch), the breaks of y on the constant and the regressors (Bai-Perron,
+    ruptures) with their dates, the variance inflation factors of the
+    regressors; and, for series side by side on the same dates, Johansen's
+    cointegration rank."""
+    lines = [
+        "Unit-root tests (null: unit root; KPSS: stationarity; Zivot-Andrews "
+        "allows one break):"
+    ]
+    for uid, s in df.groupby("unique_id", sort=False):
+        y = s["y"].to_numpy(dtype=float)
+        p = ", ".join(f"{k} p={v:.3f}" for k, v in unit_root_pvalues(y).items())
+        lines.append(f"{uid}: {p}")
+        X = s[cols].to_numpy(dtype=float) if cols else None
+        d = integration_order(y)
+        breaks = structural_breaks(
+            np.diff(y, n=d), None if X is None else np.diff(X, n=d, axis=0)
+        )
+        dates = ", ".join(str(s["ds"].iloc[b + d].date()) for b in breaks) or "none"
+        lines.append(
+            f"{uid}: breaks in the coefficients of y on the constant"
+            + (" and the regressors" if cols else "")
+            + (f", in differences of order {d} (unit root not rejected)" if d else "")
+            + f" (Bai-Perron, BIC): {dates}"
+        )
+        if len(cols) > 1:
+            v = ", ".join(f"{k}={x:.3g}" for k, x in vif(X, cols).items())
+            lines.append(f"{uid}: variance inflation factors: {v}")
+    wide = df.pivot(index="ds", columns="unique_id", values="y").dropna()
+    if wide.shape[1] > 1 and len(wide) > 2 * wide.shape[1] + 10:
+        ranks = johansen_ranks(wide)
+        lines.append(
+            f"Johansen cointegration rank of {', '.join(map(str, wide.columns))} "
+            f"at 5%: trace {ranks['trace']}, maximum eigenvalue "
+            f"{ranks['max_eigenvalue']}."
+        )
+    return lines

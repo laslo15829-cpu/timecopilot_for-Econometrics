@@ -13,11 +13,14 @@ from foundationforecast.core.forecaster import (
     maybe_infer_freq,
 )
 
+from .design import Design
+
 __all__ = [
     "Forecaster",
     "INFERENCE_COLUMNS",
     "inference_table",
     "QuantileConverter",
+    "Residuals",
     "VolatilityFit",
     "VolatilityForecaster",
     "LogVarianceForecaster",
@@ -38,9 +41,10 @@ INFERENCE_COLUMNS = [
     "kind",
 ]
 """Columns of `Forecaster.estimate`. kind: "coefficient" (with standard
-error and p-value), "statistic" (fit statistics and residual tests: no
-standard error) or "importance" (permutation importance of a machine
-learning model: no standard error, no p-value)."""
+error and p-value), "statistic" (fit statistics: no standard error),
+"importance" (permutation importance of a machine learning model: no
+standard error, no p-value) or "diagnostic" (a test: the statistic or the
+coefficient it is about, and its p-value)."""
 
 
 def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:
@@ -65,6 +69,31 @@ def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
 
 
+@dataclass
+class Residuals:
+    """The in-sample residuals of an estimated model, for the residual tests
+    of the evaluation layer (measures.residual_tests)."""
+
+    values: np.ndarray
+    """One column per equation (one for a univariate model)."""
+    names: tuple[str, ...] = ()
+    """Name of each equation of a multivariate model (empty: univariate)."""
+    regressors: np.ndarray | None = None
+    """The regressors with the constant, same rows (None: no regressor), for
+    the tests of heteroskedasticity against them."""
+    standardized: bool = False
+    """True for the residuals divided by their conditional standard deviation
+    (variance models)."""
+    ols: bool = False
+    """True when the residuals come from least squares (ARDL, VAR): the
+    CUSUM test of parameter stability then applies."""
+    n_params: int = 0
+    """Parameters estimated per equation (degrees of freedom of CUSUM)."""
+    ordered: bool = True
+    """False for the stacked residuals of a panel, which have no common time
+    order: the tests of autocorrelation and stability are then skipped."""
+
+
 class Forecaster(_Forecaster):
     """TimeCopilot Forecaster base (extends foundationforecast)."""
 
@@ -83,6 +112,18 @@ class Forecaster(_Forecaster):
     settings (the checkpoint of a foundation model) overrides that method
     instead."""
 
+    panel: ClassVar[bool] = False
+    """True for the models that estimate all the series stacked, each
+    unique_id being a unit (panel estimators)."""
+
+    forecasts: ClassVar[bool] = True
+    """False for the estimators that do not forecast (panels, IV, DML): they
+    only run in `estimate`, and the forecast comparison leaves them out."""
+
+    needs_design: ClassVar[bool] = False
+    """True for the causal estimators, which need `design` (the treatment, the
+    instruments, the cluster) in `estimate`."""
+
     multivariate: ClassVar[bool] = False
     """True for the models that forecast the series of a panel jointly (VAR,
     VECM...): they need at least two series observed on the same dates, and
@@ -92,8 +133,18 @@ class Forecaster(_Forecaster):
         """Whether the model takes exogenous regressors: the `exogenous` tag."""
         return self.exogenous
 
+    def residuals(self) -> dict[str, Residuals]:
+        """The residuals of the last `estimate` (or forecast) per series, or
+        per group of series for a multivariate model; empty for the models
+        without in-sample residuals (machine learning, foundation)."""
+        return getattr(self, "residuals_", {})
+
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame | None:
         """Estimation on the whole sample, without forecast evaluation: one
         row per series and term, with the columns of `INFERENCE_COLUMNS`.
@@ -101,7 +152,9 @@ class Forecaster(_Forecaster):
         use as contemporaneous regressors. `h` is only used by the models that
         tune themselves on forecasts of h steps (the Auto ML models). None for
         the models that give neither inference nor an importance measure
-        (foundation models, models without standard errors)."""
+        (foundation models, models without standard errors). `design` names
+        the roles of the columns (treatment, instruments, cluster) for the
+        causal estimators (tagged `needs_design`); the others ignore it."""
         return None
 
     def inference_text(self) -> str:
@@ -198,6 +251,10 @@ class VolatilityForecaster(Forecaster):
     True: compared only when the LLM names it, within the agent's time
     budget (ML, neural and foundation models)."""
 
+    _last_std_resid: np.ndarray | None = None
+    """Standardized residuals of the last estimation (arch models), set next
+    to `_last_fit` by `_forecast_variance`."""
+
     def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
         """Return the `h` forecast variances of one series of returns `y`,
         and set `self._last_fit`."""
@@ -237,7 +294,11 @@ class VolatilityForecaster(Forecaster):
         return {uid: fit.params for uid, fit in self.fits_.items()}
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame | None:
         """The parameters estimated on all the returns of each series, with
         their standard errors and p-values, and the persistence (None when the
@@ -284,13 +345,19 @@ class VolatilityForecaster(Forecaster):
         df = maybe_convert_col_to_datetime(df, "ds").sort_values(["unique_id", "ds"])
         out = []
         self.fits_: dict = {}
+        self.residuals_: dict[str, Residuals] = {}
         for uid, series in df.groupby("unique_id", sort=False):
             y = series["y"].to_numpy(dtype=float)
+            self._last_std_resid = None
             try:
                 variance = np.asarray(self._forecast_variance(y, h), dtype=float)
                 if variance.shape != (h,) or not np.all(np.isfinite(variance)):
                     raise RuntimeError("invalid variance forecast")
                 fit = self._last_fit
+                if self._last_std_resid is not None:
+                    self.residuals_[uid] = Residuals(
+                        values=self._last_std_resid[:, None], standardized=True
+                    )
             except Exception:
                 # Fallback: the sample variance of the returns, flat over h.
                 variance = np.full(h, np.var(y, ddof=1))

@@ -64,6 +64,7 @@ from .models.neural import (
     AutoPatchTSTVol,
     AutoTFTVol,
 )
+from .models.panel import PanelFE
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
@@ -99,6 +100,7 @@ from .models.stats import (
     ThetaVol,
     ZeroModel,
 )
+from .models.utils.design import Design
 from .models.utils.forecaster import maybe_infer_freq
 from .utils.experiment_handler import (
     ExperimentDataset,
@@ -128,6 +130,8 @@ DEFAULT_MODELS: list[Forecaster] = [
     VAR(),
     VECM(),
     DynamicFactor(),
+    # panel estimator (estimate only, left out of the forecast comparison)
+    PanelFE(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
@@ -1499,6 +1503,7 @@ class TimeCopilot:
         freq: str | None = None,
         h: int | None = None,
         models: list[str] | None = None,
+        design: Design | None = None,
     ) -> EstimationResult:
         """Estimate the models on all the data, without forecasting: the
         econometric reading of the target (coefficients with standard errors,
@@ -1517,6 +1522,8 @@ class TimeCopilot:
             models: Aliases of the models to estimate (default: all the
                 models of the target). Models without inference are named in
                 the notes.
+            design: Roles of the columns for the causal estimators
+                (treatment, instruments, cluster); see `Design`.
 
         Returns:
             EstimationResult: `table`, `text`, `notes` and `plot()`.
@@ -1531,12 +1538,14 @@ class TimeCopilot:
         if unknown:
             raise ValueError(f"Unknown models for target {name!r}: {unknown}")
         chosen = [available[a] for a in models] if models else list(available.values())
-        table, notes = spec.estimate(df, h, freq, chosen)
+        table, notes, residuals = spec.estimate(df, h, freq, chosen, design)
         return EstimationResult(
             target=name,
             table=table,
             text=_estimation.text(table, notes),
             notes=notes,
+            residuals=residuals,
+            data=df,
         )
 
     def analyze(

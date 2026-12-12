@@ -202,7 +202,7 @@ def test_ml_importance_has_no_pvalue():
 
 
 def test_models_without_inference_are_named():
-    table, notes = estimation.estimate_models(
+    table, notes, _ = estimation.estimate_models(
         _regression(), 6, "MS", [AutoARIMA(), ARDL(), VAR()]
     )
     assert set(table["model"]) == {"ARDL"}
@@ -239,6 +239,6 @@ def test_every_number_of_the_text_is_in_the_table():
 
 
 def test_no_estimate_at_all_gives_an_empty_table_and_the_notes():
-    table, notes = estimation.estimate_models(_regression(), 1, "MS", [AutoARIMA()])
+    table, notes, _ = estimation.estimate_models(_regression(), 1, "MS", [AutoARIMA()])
     assert table.empty and list(table.columns) == ["model", *INFERENCE_COLUMNS]
     assert "No inference: AutoARIMA" in estimation.text(table, notes)

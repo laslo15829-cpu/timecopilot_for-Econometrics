@@ -50,8 +50,8 @@ class TargetSpec:
     """Default seconds on top of the models always compared (None: no
     limit)."""
     estimate: Callable
-    """estimate(df, h, freq, models) -> (table, notes): the estimation task
-    (no forecast evaluation), see estimation.py."""
+    """estimate(df, h, freq, models, design) -> (table, notes, residuals): the
+    estimation task (no forecast evaluation), see estimation.py."""
 
 
 TARGETS: dict[str, TargetSpec] = {

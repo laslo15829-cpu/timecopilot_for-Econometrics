@@ -1011,6 +1011,7 @@ class GARCH(VolatilityForecaster):
         )
         mean = () if self.mean == "Zero" else fcst.mean.to_numpy()[-1]
         self._last_fit = _arch_fit(res, spec, mean)
+        self._last_std_resid = np.asarray(res.std_resid, dtype=float)
         return fcst.variance.to_numpy()[-1]
 
 
@@ -1155,6 +1156,7 @@ class GARCHInMean(VolatilityForecaster):
         premium = {"var": variance, "vol": np.sqrt(variance), "log": np.log(variance)}
         mean = res.params["Const"] + res.params["kappa"] * premium[self.form]
         params = {k: float(v) for k, v in res.params.items()}
+        self._last_std_resid = np.asarray(res.std_resid, dtype=float)
         self._last_fit = VolatilityFit(
             params=params,
             dist=self.dist,
@@ -1217,6 +1219,7 @@ class ArchVolatility(VolatilityForecaster):
         if res.convergence_flag != 0:
             raise RuntimeError(f"{self.alias} estimation did not converge")
         params = {k: float(v) for k, v in res.params.items()} or self._fixed_params()
+        self._last_std_resid = np.asarray(res.std_resid, dtype=float)
         self._last_fit = VolatilityFit(
             params=params,
             dist=self.dist,
@@ -1412,6 +1415,7 @@ class AutoGARCH(VolatilityForecaster):
         self.selected_ = best_spec
         spec = self.selected_spec_
         self._last_fit = _arch_fit(best_res, spec)
+        self._last_std_resid = np.asarray(best_res.std_resid, dtype=float)
         fcst = best_res.forecast(
             horizon=h,
             method=_forecast_method(spec["vol"], spec["power"], h, "analytic"),

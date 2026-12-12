@@ -13,7 +13,13 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from .utils.forecaster import Forecaster, QuantileConverter, inference_table
+from .utils.design import Design
+from .utils.forecaster import (
+    Forecaster,
+    QuantileConverter,
+    Residuals,
+    inference_table,
+)
 
 
 @dataclass
@@ -67,6 +73,13 @@ def _residuals(res) -> np.ndarray:
     return resid[getattr(res, "loglikelihood_burn", 0) :]
 
 
+def _with_constant(X: np.ndarray, n: int) -> np.ndarray:
+    """The last `n` rows of the regressors, with a constant in front (the
+    residuals of a dynamic model start after its first lags)."""
+    X = np.asarray(X, dtype=float)[-n:]
+    return np.column_stack([np.ones(len(X)), X])
+
+
 def _param_names(res) -> list[str]:
     """Names of the estimated parameters of a statsmodels result."""
     names = getattr(res.model, "param_names", None) or res.model.exog_names
@@ -81,6 +94,10 @@ class EconometricForecaster(Forecaster):
     supported_targets = frozenset({"mean"})
     selects_specification = True
     exogenous = True
+
+    least_squares: bool = False
+    """True when the model is estimated by least squares (ARDL): its
+    residuals then get the CUSUM test of parameter stability."""
 
     def _choose(self, y: np.ndarray, X: np.ndarray | None) -> dict:
         raise NotImplementedError
@@ -119,7 +136,7 @@ class EconometricForecaster(Forecaster):
         if X_df is not None:
             cols = futr_exog_list or [c for c in X_df.columns if c not in keys]
         qc = QuantileConverter(level=level, quantiles=quantiles)
-        out, self.fits_ = [], {}
+        out, self.fits_, self.residuals_ = [], {}, {}
         for uid, s in df.groupby("unique_id", sort=False):
             X_future = (
                 X_df.loc[X_df["unique_id"] == uid, cols].to_numpy(dtype=float)
@@ -170,17 +187,27 @@ class EconometricForecaster(Forecaster):
             ),
             statistics=_statistics(res),
         )
+        self.residuals_[uid] = Residuals(
+            values=resid[:, None],
+            regressors=None if X is None else _with_constant(X, len(resid)),
+            ols=self.least_squares,
+            n_params=len(names),
+        )
         return model, res
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame:
         """Each series estimated on all its data, its exogenous columns as
         contemporaneous regressors: coefficients with standard errors and
         p-values, fit statistics and the Ljung-Box p-value of the residuals."""
         freq = self._maybe_infer_freq(df, freq)
         cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
-        self.fits_ = {}
+        self.fits_, self.residuals_ = {}, {}
         for uid, s in df.groupby("unique_id", sort=False):
             self._fit_series(uid, s, freq, cols)
         statistics = {
@@ -239,6 +266,8 @@ class ARDL(EconometricForecaster):
     """Autoregressive distributed lag model (statsmodels ARDL): lags of y and
     of each regressor, chosen once by BIC (`ardl_select_order`) up to
     Schwert's maximum lag. Without regressors, an autoregression."""
+
+    least_squares = True
 
     def __init__(self, alias: str = "ARDL", season_length: int | None = None):
         self.alias = alias
@@ -376,6 +405,10 @@ class MultivariateForecaster(Forecaster):
     multivariate = True
     exogenous = True
 
+    least_squares: bool = False
+    """True when the equations are estimated by least squares (VAR):
+    their residuals then get the CUSUM test of parameter stability."""
+
     def _choose(self, Y: pd.DataFrame, X: pd.DataFrame | None) -> dict:
         raise NotImplementedError
 
@@ -450,10 +483,27 @@ class MultivariateForecaster(Forecaster):
         fit = model._describe(res, Y)
         fit.specification = model.specification
         fit.statistics = _statistics(res)
-        self.fits_ = {", ".join(Y.columns): fit}
+        key = ", ".join(Y.columns)
+        self.fits_ = {key: fit}
+        resid = _residuals(res)
+        if resid.ndim == 2 and resid.shape[1] == Y.shape[1]:
+            self.residuals_ = {
+                key: Residuals(
+                    values=resid,
+                    names=tuple(Y.columns),
+                    ols=self.least_squares,
+                    n_params=len(fit.params) // Y.shape[1],
+                )
+            }
+        else:
+            self.residuals_ = {}
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame:
         """The series of the panel estimated jointly on all their dates, the
         exogenous columns as contemporaneous regressors: coefficients named
@@ -504,6 +554,8 @@ class VAR(MultivariateForecaster):
     Schwert's maximum lag. In levels, the VAR forecasts consistently with or
     without unit roots (Sims, Stock and Watson, 1990); VECM models the
     cointegration explicitly."""
+
+    least_squares = True
 
     def __init__(self, alias: str = "VAR"):
         self.alias = alias

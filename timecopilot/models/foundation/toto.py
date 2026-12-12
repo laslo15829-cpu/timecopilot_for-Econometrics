@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Toto(_Toto, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class TotoVol(LogVarianceForecaster):

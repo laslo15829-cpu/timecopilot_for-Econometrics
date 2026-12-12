@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class FlowState(_FlowState, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class FlowStateVol(LogVarianceForecaster):

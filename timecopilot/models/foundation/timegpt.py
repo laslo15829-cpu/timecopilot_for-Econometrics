@@ -6,6 +6,7 @@ from ..utils.forecaster import Forecaster
 
 class TimeGPT(_TimeGPT, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
     exogenous = True
 
 

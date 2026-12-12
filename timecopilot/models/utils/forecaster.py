@@ -122,6 +122,13 @@ class Forecaster(_Forecaster):
     """False for the estimators that do not forecast (panels, IV, DML): they
     only run in `estimate`, and the forecast comparison leaves them out."""
 
+    optional: ClassVar[bool] = False
+    """False: always compared, in full, whatever models the LLM names
+    (statistical, statsmodels and arch models: fast, and the reference of
+    academic and market econometrics). True: compared only when the LLM names
+    it, within the agent's time budget (ML, neural and foundation models,
+    ensembles)."""
+
     needs_design: ClassVar[bool] = False
     """True for the causal estimators, which need `design` (the treatment, the
     instruments, the cluster) in `estimate`."""
@@ -253,12 +260,6 @@ class VolatilityForecaster(Forecaster):
     """
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"variance"})
-
-    optional: ClassVar[bool] = False
-    """False: always compared, in full (arch, statsmodels and statistical
-    models: fast, and where the winners of daily volatility usually are).
-    True: compared only when the LLM names it, within the agent's time
-    budget (ML, neural and foundation models)."""
 
     _last_std_resid: np.ndarray | None = None
     """Standardized residuals of the last estimation (arch models), set next

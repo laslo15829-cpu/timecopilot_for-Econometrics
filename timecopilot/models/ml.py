@@ -166,6 +166,7 @@ class AutoLGBM(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoLightGBM
 
     def __init__(
@@ -253,6 +254,7 @@ class AutoLinearRegression(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoLinearRegression
 
     def __init__(
@@ -341,6 +343,7 @@ class AutoXGBoost(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoXGBoost
 
     def __init__(
@@ -428,6 +431,7 @@ class AutoRidge(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoRidge
 
     def __init__(
@@ -515,6 +519,7 @@ class AutoLasso(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoLasso
 
     def __init__(
@@ -602,6 +607,7 @@ class AutoElasticNet(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoElasticNet
 
     def __init__(
@@ -689,6 +695,7 @@ class AutoRandomForest(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoRandomForest
 
     def __init__(
@@ -777,6 +784,7 @@ class AutoCatboost(AutoMLImportance):
     """
 
     supported_targets = frozenset({"mean"})
+    optional = True
     automl_class = _AutoCatboost
 
     def __init__(

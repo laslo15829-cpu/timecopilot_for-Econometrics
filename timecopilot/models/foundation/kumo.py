@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Kumo(_Kumo, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class KumoVol(LogVarianceForecaster):

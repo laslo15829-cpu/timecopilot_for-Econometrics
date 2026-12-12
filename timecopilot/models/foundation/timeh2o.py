@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class TimeH2O(_TimeH2O, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class TimeH2OVol(LogVarianceForecaster):

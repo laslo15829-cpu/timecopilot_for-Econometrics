@@ -33,8 +33,14 @@ N_WINDOWS = 5
 """Rolling cross-validation windows of h periods each. The first ones compare
 the models; the last one scores the chosen model on periods not used to
 choose it."""
-INSTRUCTIONS = ""
-"""What the LLM is told on top of the system prompt ("" : nothing)."""
+INSTRUCTIONS = """
+- cross_validation_tool always compares every model that is not optional
+  (statistical and econometric models), with the baseline. Optional models
+  (ML, neural, foundation, ensembles): {optional}. Name some of them only to
+  add them to the comparison.
+"""
+"""What the LLM is told on top of the system prompt ({models}: the mean
+models available; {optional}: the optional ones among them)."""
 QUERY_NOTE = ""
 """Added to the tables given to the question agent ("" : nothing)."""
 

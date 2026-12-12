@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Tafsut(_Tafsut, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class TafsutVol(LogVarianceForecaster):

@@ -1260,7 +1260,7 @@ class TimeCopilot:
                 required = [
                     alias
                     for alias, m in self.models_by_target[spec.name].items()
-                    if not getattr(m, "optional", False)
+                    if not m.optional
                 ]
                 models = [*required, *(m for m in models if m not in required)]
             if spec.baseline not in models:
@@ -1412,10 +1412,7 @@ class TimeCopilot:
         models = self.models_by_target[spec.name]
         extra = spec.instructions.format(
             models=", ".join(models),
-            optional=", ".join(
-                a for a, m in models.items() if getattr(m, "optional", False)
-            )
-            or "none",
+            optional=", ".join(a for a, m in models.items() if m.optional) or "none",
         )
         warning = spec.check_input(self.dataset.df)
         if warning:

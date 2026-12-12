@@ -44,8 +44,9 @@ INFERENCE_COLUMNS = [
 error and p-value), "statistic" (fit statistics: no standard error),
 "importance" (permutation importance of a machine learning model: no
 standard error, no p-value), "diagnostic" (a test: the statistic or the
-coefficient it is about, and its p-value) or "marginal" (a marginal effect
-with its standard error and p-value)."""
+coefficient it is about, and its p-value), "marginal" (a marginal effect
+with its standard error and p-value) or "cate" (the effect of the treatment
+at given values of the moderators, with its standard error and p-value)."""
 
 
 def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:

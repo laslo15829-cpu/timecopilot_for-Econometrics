@@ -64,7 +64,7 @@ from .models.neural import (
     AutoPatchTSTVol,
     AutoTFTVol,
 )
-from .models.panel import IV2SLS, OLSX, PanelFE
+from .models.panel import IV2SLS, OLSX, DoubleMLPLR, LinearDMLCATE, PanelFE
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
@@ -135,6 +135,8 @@ DEFAULT_MODELS: list[Forecaster] = [
     PanelFE(),
     IV2SLS(),
     OLSX(),
+    DoubleMLPLR(),
+    LinearDMLCATE(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [

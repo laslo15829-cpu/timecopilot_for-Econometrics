@@ -18,3 +18,5 @@ class Design:
     interactions: tuple[tuple[str, str], ...] = ()
     """Pairs of columns that interact (OLSX): (x, w) adds x, w and x * w, and
     the marginal effect of x is given at the quartiles of w."""
+    moderators: tuple[str, ...] = ()
+    """Columns along which the effect of the treatment may vary (CATE)."""

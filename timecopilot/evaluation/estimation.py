@@ -153,7 +153,7 @@ def text(table: pd.DataFrame, notes: list[str], level: float = SIGNIFICANCE) -> 
                 f"  {row.term}: permutation importance {row.estimate:.4g} "
                 f"(s.d. {row.std_error:.3g})"
             )
-        for row in part[part["kind"] == "marginal"].itertuples():
+        for row in part[part["kind"].isin(["marginal", "cate"])].itertuples():
             lines.append(
                 f"  {row.term}: {row.estimate:.4g} (s.e. {row.std_error:.3g}, "
                 f"p={row.pvalue:.3f})"
@@ -185,7 +185,10 @@ def plot(table: pd.DataFrame, models: list[str] | None = None):
         raise ValueError("Nothing to plot: no model gave estimates.")
     z = stats.norm.ppf(1 - SIGNIFICANCE / 2)
     parts = [
-        table[(table["model"] == m) & table["kind"].isin(["coefficient", "importance"])]
+        table[
+            (table["model"] == m)
+            & table["kind"].isin(["coefficient", "importance", "marginal", "cate"])
+        ]
         for m in names
     ]
     heights = [max(2.0, 0.35 * len(p)) for p in parts]

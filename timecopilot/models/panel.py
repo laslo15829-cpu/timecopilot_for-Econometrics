@@ -10,7 +10,7 @@ import pandas as pd
 from .utils.design import Design
 from .utils.forecaster import INFERENCE_COLUMNS, Forecaster, Residuals
 
-__all__ = ["IV2SLS", "OLSX", "PanelFE"]
+__all__ = ["DoubleMLPLR", "IV2SLS", "LinearDMLCATE", "OLSX", "PanelFE"]
 
 WILD_BOOTSTRAP_CLUSTERS = 50
 """Below this number of clusters, the clustered standard errors are too
@@ -374,3 +374,200 @@ def _marginal(key: str, term: str, row: dict) -> tuple:
         float(row["p_value"]),
         "marginal",
     )
+
+
+DML_TREES = 100
+"""Trees of the random forests of the nuisance functions (scikit-learn's
+default)."""
+
+DML_FOLDS = 5
+"""Folds of the cross-fitting (DoubleML's default)."""
+
+DML_SEED = 0
+"""Seed of the forests and of the sample splitting, for reproducible
+estimates."""
+
+
+def _controls(df: pd.DataFrame, design: Design) -> list[str]:
+    """The exogenous columns that are neither the treatment, an instrument,
+    a moderator nor the cluster."""
+    roles = {design.treatment, *design.instruments, *design.moderators, design.cluster}
+    return [c for c in df.columns if c not in {"unique_id", "ds", "y", *roles}]
+
+
+class DoubleMLPLR(Forecaster):
+    """Average effect of `design.treatment` with possibly many controls, by
+    double machine learning (DoubleML's partially linear regression,
+    Chernozhukov et al., 2018): y and the treatment are each predicted from
+    the controls by random forests with cross-fitting, and the effect is
+    estimated on the residuals; standard errors clustered at
+    `design.cluster`.
+
+    Sensitivity to an omitted confounder (Chernozhukov, Cinelli, Newey,
+    Sharma and Syrgkanis, 2022): the robustness value (share of residual
+    variation a confounder must explain to remove the effect), and the
+    bounds of the effect under a confounder as strong as the strongest
+    observed control (DoubleML's benchmark). DML corrects for the observed
+    confounders only: the sensitivity says how far the result holds."""
+
+    supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
+    exogenous: ClassVar[bool] = True
+    forecasts: ClassVar[bool] = False
+    needs_design: ClassVar[bool] = True
+
+    def __init__(self, alias: str = "DoubleMLPLR"):
+        self.alias = alias
+
+    def forecast(self, df, h, freq=None, level=None, quantiles=None, **kwargs):
+        raise ValueError(f"{self.alias} estimates an effect and does not forecast.")
+
+    def estimate(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
+    ) -> pd.DataFrame:
+        """The effect, then the sensitivity as "statistic" rows. Key "dml"."""
+        try:
+            import doubleml as dml
+        except ImportError as error:
+            raise ValueError(
+                f"{self.alias} needs doubleml (Python >= 3.12)."
+            ) from error
+        from sklearn.base import clone
+        from sklearn.ensemble import RandomForestRegressor
+
+        if design is None or design.treatment is None:
+            raise ValueError(f"{self.alias} needs design=Design(treatment=...).")
+        controls = _controls(df, design)
+        if not controls:
+            raise ValueError(f"{self.alias} needs control columns.")
+        data = df.dropna(subset=["y", design.treatment, *controls]).reset_index(
+            drop=True
+        )
+        data = data.assign(cluster_id=pd.factorize(data[design.cluster])[0])
+        obj = dml.DoubleMLClusterData(
+            data[["y", design.treatment, "cluster_id", *controls]],
+            "y",
+            design.treatment,
+            cluster_cols="cluster_id",
+            x_cols=controls,
+        )
+        learner = RandomForestRegressor(n_estimators=DML_TREES, random_state=DML_SEED)
+        np.random.seed(DML_SEED)  # DoubleML draws its sample splits with numpy
+        res = dml.DoubleMLPLR(obj, learner, clone(learner), n_folds=DML_FOLDS).fit()
+        row = res.summary.iloc[0]
+        key = "dml"
+        rows = [
+            (
+                key,
+                design.treatment,
+                row["coef"],
+                row["std err"],
+                row["P>|t|"],
+                "coefficient",
+            )
+        ]
+        # robustness values (they do not depend on the scenario)
+        res.sensitivity_analysis()
+        stats = {
+            "robustness_value": res.sensitivity_params["rv"][0],
+            "robustness_value_at_level": res.sensitivity_params["rva"][0],
+            "nobs": float(len(data)),
+        }
+        # bounds under a confounder as strong as the strongest observed control
+        # whose benchmark is a valid scenario (DoubleML needs both strengths
+        # below 1: a control that fully explains the treatment gives none)
+        bench = pd.concat(
+            [res.sensitivity_benchmark(benchmarking_set=[c]) for c in controls],
+            keys=controls,
+        )
+        bench = bench[(bench["cf_y"] < 1) & (bench["cf_d"] < 1)]
+        if not bench.empty:
+            strongest = bench["delta_theta"].abs().idxmax()
+            scenario = bench.loc[strongest]
+            res.sensitivity_analysis(
+                cf_y=float(scenario["cf_y"]),
+                cf_d=float(scenario["cf_d"]),
+                rho=float(scenario["rho"]),
+            )
+            theta = res.sensitivity_params["theta"]
+            name = strongest[0]
+            stats[f"effect_lower_if_confounder_like_{name}"] = theta["lower"][0]
+            stats[f"effect_upper_if_confounder_like_{name}"] = theta["upper"][0]
+        rows += [
+            (key, k, float(v), np.nan, np.nan, "statistic") for k, v in stats.items()
+        ]
+        return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
+
+
+class LinearDMLCATE(Forecaster):
+    """Heterogeneous effect of `design.treatment` along `design.moderators`
+    (EconML's LinearDML: double machine learning with an effect linear in the
+    moderators, valid confidence intervals): the effect at the quartiles of
+    each moderator, the others at their median."""
+
+    supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
+    exogenous: ClassVar[bool] = True
+    forecasts: ClassVar[bool] = False
+    needs_design: ClassVar[bool] = True
+
+    def __init__(self, alias: str = "LinearDMLCATE"):
+        self.alias = alias
+
+    def forecast(self, df, h, freq=None, level=None, quantiles=None, **kwargs):
+        raise ValueError(f"{self.alias} estimates an effect and does not forecast.")
+
+    def estimate(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
+    ) -> pd.DataFrame:
+        """Rows of kind "cate", one per moderator and quartile. Key "cate"."""
+        try:
+            from econml.dml import LinearDML
+        except ImportError as error:
+            raise ValueError(f"{self.alias} needs econml (Python >= 3.12).") from error
+        from sklearn.ensemble import RandomForestRegressor
+
+        if design is None or design.treatment is None or not design.moderators:
+            raise ValueError(
+                f"{self.alias} needs design=Design(treatment=..., moderators=...)."
+            )
+        controls = _controls(df, design)
+        mods = list(design.moderators)
+        data = df.dropna(subset=["y", design.treatment, *mods, *controls])
+
+        def forest():
+            return RandomForestRegressor(n_estimators=DML_TREES, random_state=DML_SEED)
+
+        est = LinearDML(
+            model_y=forest(), model_t=forest(), cv=DML_FOLDS, random_state=DML_SEED
+        ).fit(
+            data["y"],
+            data[design.treatment],
+            X=data[mods],
+            W=data[controls] if controls else None,
+        )
+        rows = []
+        median = data[mods].median()
+        for m in mods:
+            for q in QUARTILES:
+                point = median.copy()
+                point[m] = data[m].quantile(q)
+                inf = est.effect_inference(point.to_frame().T[mods])
+                term = f"effect | {m}=q{q:.2f} ({point[m]:.3g})"
+                rows.append(
+                    (
+                        "cate",
+                        term,
+                        float(inf.point_estimate[0]),
+                        float(inf.stderr[0]),
+                        float(inf.pvalue()[0]),
+                        "cate",
+                    )
+                )
+        return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)

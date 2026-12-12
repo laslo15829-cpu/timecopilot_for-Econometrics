@@ -68,6 +68,8 @@ dependencies = [
   "catboost>=1.2.10",
   "datasets>=4.1.1",
   "dieboldmariano>=1.1.0",
+  "doubleml>=0.11.0,<0.11.1 ; python_full_version >= '3.12'",
+  "econml>=0.17.1 ; python_full_version >= '3.12'",
   "fire",
   "foundationforecast>=0.1.25",
   "fsspec>=2025.9.0",

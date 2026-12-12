@@ -253,7 +253,7 @@ def _econometric_run(analysis: str):
 
 def test_coefficients_written_by_the_code_can_be_quoted():
     sarimax, _ = _econometric_run("Placeholder.")
-    beta = sarimax.fits_["a"].params["x1"]
+    beta = sarimax.fits_["a"].params["x"]
     _, result = _econometric_run(f"The effect of x on a is {beta:.4g}.")
     assert f"{beta:.4g}" in result.output.forecast_analysis
 

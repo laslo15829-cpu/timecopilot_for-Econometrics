@@ -495,6 +495,7 @@ RESIDUAL_NULLS = {
     "white": "homoskedasticity",
     "cusum": "stable coefficients",
     "driscoll_kraay": "zero coefficient, Driscoll-Kraay standard errors",
+    "robust": "zero coefficient, robust standard errors (QMLE or Newey-West)",
     "wild_bootstrap": "zero coefficient, wild cluster bootstrap",
     "poolability": "no fixed effects (pooled OLS valid)",
     "first_stage_f": "irrelevant instruments (first-stage coefficients zero)",

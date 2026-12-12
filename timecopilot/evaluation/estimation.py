@@ -260,6 +260,9 @@ def academic_table(
         stat = dict(zip(rows["term"], rows["estimate"], strict=True))
         diag = rows[rows["kind"] == "diagnostic"]
         pvals = dict(zip(diag["term"], diag["pvalue"], strict=True))
+        for term in cell:
+            if f"{term}: robust" in pvals:
+                cell[term] += f" [{pvals[f'{term}: robust']:.3f}]"
         if "nobs" in stat:
             cell["Observations"] = f"{stat['nobs']:.0f}"
         if data is not None and str(uid) in set(map(str, data["unique_id"])):
@@ -303,7 +306,12 @@ def academic_table(
     index = [*dict.fromkeys(terms), *footer]
     out = pd.DataFrame(cols).reindex(index).dropna(how="all").fillna("")
     out.attrs["note"] = (
-        "*** p<0.01, ** p<0.05, * p<0.1; standard errors in parentheses."
+        "*** p<0.01, ** p<0.05, * p<0.1; standard errors in parentheses; "
+        "p-values with robust standard errors (QMLE sandwich, or Newey-West "
+        "for least squares) in brackets, when the model gives them. "
+        "Log-likelihood, AIC, BIC and HQIC compare models only on the same "
+        "observations of the same dependent variable: not across models in "
+        "levels and in differences, nor across samples of different lengths."
     )
     return out
 

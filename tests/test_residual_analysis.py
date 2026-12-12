@@ -231,7 +231,7 @@ def test_academic_table_cells_come_from_the_table():
             if row.pvalue < 0.1
             else ""
         )
-        assert cell == f"{row.estimate:.4g}{stars} ({row.std_error:.3g})"
+        assert cell.split(" [")[0] == f"{row.estimate:.4g}{stars} ({row.std_error:.3g})"
     assert out.loc["Observations", "ARDL"] == "199"
     assert out.loc["Mean of y", "SARIMAX"] == f"{_macro()['y'].mean():.4g}"
     assert out.loc["cusum p", "SARIMAX"] == ""

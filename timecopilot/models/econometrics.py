@@ -35,6 +35,12 @@ class EconometricFit:
     """Ljung-Box p-value of the residuals (no autocorrelation left)."""
     statistics: dict[str, float] = field(default_factory=dict)
     """Fit statistics of the estimation (nobs, llf, aic, bic, hqic)."""
+    robust_pvalues: dict[str, float] = field(default_factory=dict)
+    """p-value of each parameter with robust standard errors (sandwich QMLE
+    for the likelihood models, Newey-West HAC for least squares)."""
+    long_run: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    """Long-run multipliers (estimate, standard error, p-value) of a dynamic
+    model, per regressor (ARDL)."""
 
 
 FIT_STATISTICS = ("nobs", "llf", "aic", "bic", "hqic")
@@ -80,10 +86,30 @@ def _with_constant(X: np.ndarray, n: int) -> np.ndarray:
     return np.column_stack([np.ones(len(X)), X])
 
 
-def _param_names(res) -> list[str]:
-    """Names of the estimated parameters of a statsmodels result."""
-    names = getattr(res.model, "param_names", None) or res.model.exog_names
-    return list(names)
+def _param_names(res, cols: list[str] | None = None) -> list[str]:
+    """Names of the estimated parameters of a statsmodels result, with the
+    regressors under their column names: statsmodels names them by position
+    (x1 in SARIMAX, beta.x1 in UnobservedComponents, both from 1; x0.L0 in
+    ARDL, from 0, with the lag)."""
+    import re
+
+    names = list(getattr(res.model, "param_names", None) or res.model.exog_names)
+    if not cols:
+        return names
+    out = []
+    for name in names:
+        if m := re.fullmatch(r"x(\d+)\.L(\d+)", name):
+            name = f"{cols[int(m[1])]}.L{m[2]}"
+        elif m := re.fullmatch(r"(beta\.)?x(\d+)", name):
+            name = f"{m[1] or ''}{cols[int(m[2]) - 1]}"
+        out.append(name)
+    return out
+
+
+def newey_west_lags(n: int) -> int:
+    """Newey and West's (1994) rule for the lags of HAC standard errors,
+    floor(4 * (n / 100) ** (2 / 9))."""
+    return max(1, int(4 * (n / 100) ** (2 / 9)))
 
 
 class EconometricForecaster(Forecaster):
@@ -173,7 +199,7 @@ class EconometricForecaster(Forecaster):
         if getattr(self, "specification", None) is None:
             model = self.fixed_specification(y, freq, X)
         res = model._fit(y, X)
-        names = _param_names(res)
+        names = _param_names(res, cols)
         resid = _residuals(res)
         self.fits_[uid] = EconometricFit(
             specification=model.specification,
@@ -195,6 +221,22 @@ class EconometricForecaster(Forecaster):
         )
         return model, res
 
+    def _robust(self, res) -> np.ndarray | None:
+        """p-values with robust standard errors: the sandwich (QMLE)
+        covariance of a likelihood model, statsmodels' cov_params_robust;
+        None when the result has none."""
+        from scipy.stats import norm
+
+        cov = getattr(res, "cov_params_robust", None)
+        if cov is None:
+            return None
+        se = np.sqrt(np.diag(np.asarray(cov, dtype=float)))
+        return 2 * norm.sf(np.abs(np.asarray(res.params, dtype=float) / se))
+
+    def _long_run(self, res, cols) -> dict[str, tuple[float, float, float]]:
+        """Long-run multipliers per regressor; none for a static model."""
+        return {}
+
     def estimate(
         self,
         df: pd.DataFrame,
@@ -209,12 +251,35 @@ class EconometricForecaster(Forecaster):
         cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
         self.fits_, self.residuals_ = {}, {}
         for uid, s in df.groupby("unique_id", sort=False):
-            self._fit_series(uid, s, freq, cols)
+            model, res = self._fit_series(uid, s, freq, cols)
+            # computed here only, not in every refit of a forecast evaluation
+            fit = self.fits_[uid]
+            robust = model._robust(res)
+            if robust is not None:
+                fit.robust_pvalues = dict(
+                    zip(fit.params, map(float, robust), strict=True)
+                )
+            fit.long_run = model._long_run(res, cols)
         statistics = {
             uid: {**fit.statistics, "ljungbox_pvalue": fit.ljungbox_pvalue}
             for uid, fit in self.fits_.items()
         }
-        return inference_table(self.fits_, statistics)
+        table = inference_table(self.fits_, statistics)
+        extra = []
+        for uid, fit in self.fits_.items():
+            extra += [
+                (uid, f"long_run.{c}", est, se, p, "coefficient")
+                for c, (est, se, p) in fit.long_run.items()
+            ]
+            extra += [
+                (uid, f"{term}: robust", fit.params[term], np.nan, p, "diagnostic")
+                for term, p in fit.robust_pvalues.items()
+            ]
+        if not extra:
+            return table
+        return pd.concat(
+            [table, pd.DataFrame(extra, columns=table.columns)], ignore_index=True
+        )
 
     def inference_text(self) -> str:
         """Specification, coefficients with standard errors and p-values, and
@@ -294,6 +359,37 @@ class ARDL(EconometricForecaster):
         spec = self.specification
         order = spec["order"] if X is not None else None
         return _ARDL(y, spec["lags"], X, order, trend="c").fit()
+
+    def _robust(self, res):
+        """Newey-West (HAC) p-values (Newey and West's lag rule)."""
+        n = int(res.nobs)
+        hac = res.model.fit(cov_type="HAC", cov_kwds={"maxlags": newey_west_lags(n)})
+        return np.asarray(hac.pvalues, dtype=float)
+
+    def _long_run(self, res, cols):
+        """Long-run multiplier of each regressor, -theta_x / theta_y of the
+        cointegrating vector of the error-correction form (statsmodels
+        UECM.from_ardl, which gives the delta-method standard errors)."""
+        import re
+
+        from statsmodels.tsa.ardl import UECM
+
+        _, *orders = res.model.ardl_order
+        # statsmodels' UECM needs every regressor lagged at least once
+        if not cols or not res.model.ardl_order[0] or min(orders, default=0) < 1:
+            return {}
+        uecm = UECM.from_ardl(res.model).fit()
+        params = np.asarray(uecm.ci_params, dtype=float)
+        bse = np.asarray(uecm.ci_bse, dtype=float)
+        pvalues = np.asarray(uecm.ci_pvalues, dtype=float)
+        # the cointegrating vector follows the first columns of the UECM
+        # (constant, y.L1, then x0.L1, x1.L1, ...), normalised on y.L1
+        names = uecm.model.exog_names[: len(params)]
+        out = {}
+        for j, name in enumerate(names):
+            if m := re.fullmatch(r"x(\d+)\.L1", name):
+                out[cols[int(m[1])]] = (-params[j], bse[j], pvalues[j])
+        return out
 
     def _predict(self, res, h, X_future):
         n = res.model.data.orig_endog.shape[0]
@@ -643,6 +739,10 @@ class VECM(MultivariateForecaster):
                     res.pvalues_gamma,
                 )
             )
+        # the constant outside the cointegrating relation (deterministic="co")
+        blocks.append(
+            (["const"], res.det_coef, res.stderr_det_coef, res.pvalues_det_coef)
+        )
         for labels, value, err, p in blocks:
             for i, eq in enumerate(names):
                 for j, label in enumerate(labels):
@@ -652,6 +752,17 @@ class VECM(MultivariateForecaster):
                         float(err[i, j]),
                         float(p[i, j]),
                     )
+        # the cointegrating vectors, normalised on the first r series
+        # (statsmodels' "beta.1"...; the normalised entries are left out)
+        r = res.beta.shape[1]
+        for j in range(r):
+            for i, name in enumerate(names[r:], start=r):
+                key = f"ec{j + 1}: beta.{name}"
+                params[key], se[key], pv[key] = (
+                    float(res.beta[i, j]),
+                    float(res.stderr_beta[i, j]),
+                    float(res.pvalues_beta[i, j]),
+                )
         johansen = select_coint_rank(
             Y, 0, self.specification["k_ar_diff"], method="trace", signif=0.05
         )

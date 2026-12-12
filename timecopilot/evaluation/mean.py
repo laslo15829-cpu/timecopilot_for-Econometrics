@@ -507,11 +507,6 @@ def estimate(
     two on the same dates. Returns the table and the notes (estimation)."""
     table, notes, residuals = estimation.estimate_models(df, h, freq, models, design)
     cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
-    if cols:
-        notes.append(
-            "Exogenous regressors, in this order (statsmodels names them by "
-            f"position: x1 or x0.L0 for the first): {', '.join(cols)}."
-        )
     # the time-series tests of the data, per series, serve the time-series
     # models; the estimators that do not forecast (panels, IV, DML) treat the
     # series as units and do without them

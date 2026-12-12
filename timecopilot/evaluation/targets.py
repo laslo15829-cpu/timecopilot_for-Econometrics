@@ -52,6 +52,9 @@ class TargetSpec:
     estimate: Callable
     """estimate(df, h, freq, models, design) -> (table, notes, residuals): the
     estimation task (no forecast evaluation), see estimation.py."""
+    mislabelled: Callable
+    """mislabelled(text, fcst_df) -> sentences that give a forecast number
+    under the name of another quantity (the LLM guard drops them)."""
 
 
 TARGETS: dict[str, TargetSpec] = {
@@ -76,6 +79,7 @@ TARGETS: dict[str, TargetSpec] = {
         compare_required=False,
         time_budget=None,
         estimate=mean.estimate,
+        mislabelled=mean.mislabelled,
     ),
     "variance": TargetSpec(
         name="variance",
@@ -98,6 +102,7 @@ TARGETS: dict[str, TargetSpec] = {
         compare_required=True,
         time_budget=variance.TIME_BUDGET,
         estimate=variance.estimate,
+        mislabelled=variance.mislabelled,
     ),
 }
 

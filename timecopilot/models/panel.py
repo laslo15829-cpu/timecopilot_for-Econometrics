@@ -414,6 +414,14 @@ class DoubleMLPLR(Forecaster):
     exogenous: ClassVar[bool] = True
     forecasts: ClassVar[bool] = False
     needs_design: ClassVar[bool] = True
+    assumption: ClassVar[str] = (
+        "DoubleMLPLR assumes that every confounder of the treatment is among "
+        "the controls. The sensitivity bounds only cover a confounder as "
+        "strong as the observed control taken as benchmark: a stronger "
+        "unobserved one can bias the effect beyond them (Chernozhukov et al., "
+        "2022). With a confounder that is not observed, use an instrument "
+        "(IV2SLS)."
+    )
 
     def __init__(self, alias: str = "DoubleMLPLR"):
         self.alias = alias
@@ -512,6 +520,11 @@ class LinearDMLCATE(Forecaster):
     exogenous: ClassVar[bool] = True
     forecasts: ClassVar[bool] = False
     needs_design: ClassVar[bool] = True
+    assumption: ClassVar[str] = (
+        "LinearDMLCATE assumes that every confounder of the treatment is among "
+        "the controls; a confounder that is not observed shifts every "
+        "conditional effect. With one, use an instrument (IV2SLS)."
+    )
 
     def __init__(self, alias: str = "LinearDMLCATE"):
         self.alias = alias

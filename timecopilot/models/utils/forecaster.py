@@ -126,6 +126,10 @@ class Forecaster(_Forecaster):
     """True for the causal estimators, which need `design` (the treatment, the
     instruments, the cluster) in `estimate`."""
 
+    assumption: ClassVar[str] = ""
+    """An identifying assumption that the estimates cannot check, written
+    under the estimation results (empty: none to state)."""
+
     multivariate: ClassVar[bool] = False
     """True for the models that forecast the series of a panel jointly (VAR,
     VECM...): they need at least two series observed on the same dates, and
@@ -231,6 +235,9 @@ class VolatilityFit:
     mean_forecast: tuple[float, ...] = ()
     """Forecast conditional mean of the returns at each step of the horizon
     (empty: zero mean, the default of the variance models)."""
+    at_bound: tuple[str, ...] = ()
+    """Parameters estimated on a bound of their space (e.g. alpha = 0): their
+    standard errors and p-values are not valid there."""
 
 
 class VolatilityForecaster(Forecaster):

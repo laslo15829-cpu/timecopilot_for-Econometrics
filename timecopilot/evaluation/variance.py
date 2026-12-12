@@ -7,6 +7,7 @@ The models are used only through the VolatilityForecaster contract:
 """
 
 import multiprocessing
+import re
 import time
 
 import numpy as np
@@ -525,3 +526,72 @@ def estimate(
             f"regressors): {', '.join(extra)}."
         )
     return table, notes, residuals
+
+
+NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+"""A number written in a text."""
+
+
+QUANTITY_WORDS = {
+    "variance": re.compile(r"\bvariances?\b", re.IGNORECASE),
+    "sigma": re.compile(
+        r"\b(volatility|volatilities|sigma|standard deviation)\b", re.IGNORECASE
+    ),
+    "VaR": re.compile(r"\bVaR\b|\bvalue[- ]at[- ]risk\b", re.IGNORECASE),
+    "ES": re.compile(r"\bES\b|\bexpected shortfall\b"),
+}
+"""The words that name each quantity of a variance forecast."""
+
+
+def _quantity(column: str, models) -> str | None:
+    """The quantity in a column of a variance forecast: "{model}" is the
+    variance, "{model}-sigma" the volatility, "{model}-VaR-99" and
+    "{model}-ES-99" the risk measures (None: another column)."""
+    for model in models:
+        if column == model:
+            return "variance"
+        rest = column.removeprefix(f"{model}-")
+        if rest != column:
+            kind = rest.split("-")[0]
+            return kind if kind in QUANTITY_WORDS else None
+    return None
+
+
+def mislabelled(text: str, fcst_df) -> list[str]:
+    """Sentences that put a number of the forecast under the name of another
+    quantity, e.g. a variance called a volatility: the sentence names one or
+    more quantities, the number is a value of the forecast, and none of the
+    columns that hold this value is of a quantity the sentence names (the
+    variance forecast holds several quantities)."""
+    if fcst_df is None:
+        return []
+    models = [
+        c
+        for c in fcst_df.columns
+        if c not in ("unique_id", "ds") and f"{c}-sigma" in fcst_df.columns
+    ]
+    values = [
+        (kind, float(v))
+        for c in fcst_df.columns
+        if (kind := _quantity(c, models))
+        for v in fcst_df[c].dropna()
+    ]
+    bad = []
+    for line in text.split("\n"):
+        for sentence in re.split(r"(?<=\.)[ \t]+", line):
+            named = {k for k, w in QUANTITY_WORDS.items() if w.search(sentence)}
+            if not named:
+                continue
+            for token in NUMBER.findall(sentence):
+                digits = len(token.split(".")[1]) if "." in token else 0
+                if digits == 0:
+                    continue  # a level (99), a count, a horizon
+                kinds = {
+                    kind
+                    for kind, v in values
+                    if abs(round(v, digits) - float(token)) < 0.5 * 10**-digits
+                }
+                if kinds and not kinds & named:
+                    bad.append(sentence)
+                    break
+    return bad

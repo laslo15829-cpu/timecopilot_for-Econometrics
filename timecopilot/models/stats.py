@@ -695,7 +695,45 @@ class AutoETS(Forecaster):
             level=level,
             quantiles=quantiles,
         )
+        # kept for inference_text, which refits only when the report asks
+        self._last_data = (df[["unique_id", "ds", "y"]], season_length)
         return fcst_df
+
+    ETS_PARAMS = ("alpha", "beta", "gamma", "phi")
+    """The smoothing parameters at the head of statsforecast's model_["par"]
+    (nan: not in the chosen model)."""
+
+    def inference_text(self) -> str:
+        """The ETS chosen for each series of the last forecast (error, trend,
+        season, damping) with its smoothing parameters and AICc, as
+        statsforecast estimates them on the same data. statsforecast gives no
+        standard errors for ETS."""
+        data = getattr(self, "_last_data", None)
+        if data is None:
+            return ""
+        df, season_length = data
+        lines = []
+        for uid, s in df.groupby("unique_id", sort=False):
+            fit = _AutoETS(
+                season_length=season_length,
+                model=self.model,
+                damped=self.damped,
+                phi=self.phi,
+            ).fit(s["y"].to_numpy(dtype=float))
+            m = fit.model_
+            error, trend, season, damped = m["components"]
+            par = ", ".join(
+                f"{name}={value:.4f}"
+                for name, value in zip(self.ETS_PARAMS, m["par"], strict=False)
+                if np.isfinite(value)
+            )
+            trend += "d" if damped == "D" else ""
+            lines.append(
+                f"{uid}: {self.alias} ETS({error},{trend},{season}); {par}; "
+                f"AICc={m['aicc']:.4g} (statsforecast gives no standard errors "
+                "for ETS)"
+            )
+        return "\n".join(lines)
 
 
 class CrostonClassic(Forecaster):
@@ -923,6 +961,32 @@ def _inference(res) -> dict:
     }
 
 
+BOUND_TOLERANCE = 1e-6
+"""Distance to an inequality constraint of arch under which a parameter is
+read as at its bound (far below the 4 decimals printed in the report)."""
+
+
+def _at_bound(res) -> tuple[str, ...]:
+    """Variance parameters on a bound of their space (e.g. alpha = 0), from
+    the inequality constraints of arch's volatility process (rows that bind
+    a single parameter). There the usual standard errors and p-values are
+    not valid: the estimate's distribution is not normal at a boundary
+    (Andrews, 1999)."""
+    vol = res.model.volatility
+    a, b = vol.constraints()
+    start = res.model.num_params  # the mean parameters come first
+    names = list(res.params.index[start : start + vol.num_params])
+    x = np.asarray(res.params, dtype=float)[start : start + vol.num_params]
+    if not a.size or len(names) != a.shape[1]:
+        return ()
+    slack = a @ x - b
+    return tuple(
+        names[int(np.flatnonzero(row)[0])]
+        for row, gap in zip(a, slack, strict=True)
+        if np.count_nonzero(row) == 1 and gap < BOUND_TOLERANCE
+    )
+
+
 def _arch_fit(res, spec: dict, mean_forecast=()) -> VolatilityFit:
     """The VolatilityFit of an estimated arch model."""
     params = {k: float(v) for k, v in res.params.items()}
@@ -931,6 +995,7 @@ def _arch_fit(res, spec: dict, mean_forecast=()) -> VolatilityFit:
         dist=spec["dist"],
         persistence=_persistence(spec["vol"], spec["power"], params),
         mean_forecast=tuple(float(m) for m in mean_forecast),
+        at_bound=_at_bound(res),
         **_inference(res),
     )
 

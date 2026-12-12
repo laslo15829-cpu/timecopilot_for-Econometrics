@@ -1531,12 +1531,14 @@ class TimeCopilot:
         if unknown:
             raise ValueError(f"Unknown models for target {name!r}: {unknown}")
         chosen = [available[a] for a in models] if models else list(available.values())
-        table, notes = spec.estimate(df, h, freq, chosen)
+        table, notes, residuals = spec.estimate(df, h, freq, chosen)
         return EstimationResult(
             target=name,
             table=table,
             text=_estimation.text(table, notes),
             notes=notes,
+            residuals=residuals,
+            data=df,
         )
 
     def analyze(

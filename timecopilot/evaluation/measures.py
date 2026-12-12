@@ -472,3 +472,15 @@ def residual_tests(
         stat, p, _ = breaks_cusumolsresid(e, ddof=n_params)
         out["cusum"] = (float(stat), float(p))
     return out
+
+
+RESIDUAL_NULLS = {
+    "ljungbox": "no autocorrelation",
+    "ljungbox_squared": "no autocorrelation of the squares",
+    "arch_lm": "no ARCH effect",
+    "jarque_bera": "normality",
+    "breusch_pagan": "homoskedasticity",
+    "white": "homoskedasticity",
+    "cusum": "stable coefficients",
+}
+"""Null hypothesis of each residual test, for the text."""

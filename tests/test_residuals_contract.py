@@ -114,3 +114,19 @@ def test_standardized_residuals_have_no_durbin_watson_and_no_cusum():
         np.random.default_rng(1).normal(size=200), standardized=True
     )
     assert set(out) == {"ljungbox", "ljungbox_squared", "arch_lm", "jarque_bera"}
+
+
+def test_estimate_adds_residual_tests_and_their_plot():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from timecopilot.agent import TimeCopilot
+
+    res = TimeCopilot(llm="test").estimate(
+        _returns(), target="variance", models=["GARCH"]
+    )
+    diag = res.table[res.table["kind"] == "diagnostic"]
+    assert {"ljungbox", "arch_lm", "jarque_bera"} <= set(diag["term"])
+    assert "residual tests: " in res.text and "no ARCH effect" in res.text
+    fig = res.plot_residuals("GARCH")
+    assert len(fig.axes) == 3

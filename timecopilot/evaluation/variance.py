@@ -490,7 +490,7 @@ def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
     exogenous columns are left out, and a note says so."""
     keys = ["unique_id", "ds", "y"]
     extra = [c for c in df.columns if c not in keys]
-    table, notes = estimation.estimate_models(
+    table, notes, residuals = estimation.estimate_models(
         df[keys], h, freq, [m for m in models if not m.optional]
     )
     if extra:
@@ -498,4 +498,4 @@ def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
             "Exogenous columns not used (the variance models take no "
             f"regressors): {', '.join(extra)}."
         )
-    return table, notes
+    return table, notes, residuals

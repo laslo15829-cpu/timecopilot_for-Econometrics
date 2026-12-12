@@ -471,11 +471,11 @@ def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
     contemporaneous regressors (no lag by h: nothing is forecast). The
     multivariate models estimate the series jointly when there are at least
     two on the same dates. Returns the table and the notes (estimation)."""
-    table, notes = estimation.estimate_models(df, h, freq, models)
+    table, notes, residuals = estimation.estimate_models(df, h, freq, models)
     cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
     if cols:
         notes.append(
             "Exogenous regressors, in this order (statsmodels names them by "
             f"position: x1 or x0.L0 for the first): {', '.join(cols)}."
         )
-    return table, notes
+    return table, notes, residuals

@@ -1934,6 +1934,11 @@ class MSTL(Forecaster):
 
     supported_targets = frozenset({"mean"})
     seasonal_only = True
+    preprocessing = (
+        "seasonal adjustment of y (STL, statsforecast MSTL), learned in each "
+        "fit; the last season of each seasonal component is added back to the "
+        "forecasts"
+    )
 
     def __init__(self, season_length: int | None = None, alias: str = "MSTL"):
         """

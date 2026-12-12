@@ -11,6 +11,8 @@ from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
 from ..models.utils.design import Design
+from ..models.utils.forecaster import Forecaster
+from ..models.utils.preprocessing import Interpolated, fill_missing
 from . import estimation
 from .measures import (
     check_no_nan,
@@ -64,7 +66,10 @@ def history(dataset) -> pd.DataFrame:
     only this part."""
     df = dataset.df
     n = n_windows(dataset) * dataset.h
-    return df[df.groupby("unique_id").cumcount(ascending=False) >= n]
+    first = df[df.groupby("unique_id").cumcount(ascending=False) >= n]
+    # missing values filled from the history itself (it ends before the first
+    # window): the features, the tests and the choice of specification
+    return fill_missing(first) if first["y"].isna().any() else first
 
 
 LJUNG_BOX_LAGS = 10
@@ -149,6 +154,18 @@ def joint(dataset) -> bool:
     return len(dates) > 1 and dates.nunique() == 1
 
 
+def ready(dataset, model):
+    """The model as it runs on the dataset: wrapped by Interpolated when y
+    has missing values (each fit fills them from its own data)."""
+    if (
+        dataset.df["y"].isna().any()
+        and not model.multivariate
+        and not isinstance(model, Interpolated)
+    ):
+        return Interpolated(model)
+    return model
+
+
 def usable(dataset, models) -> tuple[list, str]:
     """The models that can run on the dataset, and a note on those left out
     (the estimators that do not forecast; the models of positive values on a
@@ -178,6 +195,16 @@ def usable(dataset, models) -> tuple[list, str]:
                 f"Left out: {', '.join(out)} (they need a seasonal series; the "
                 "season length is 1)."
             )
+    if dataset.df["y"].isna().any():
+        out = [m.alias for m in kept if m.multivariate]
+        kept = [ready(dataset, m) for m in kept if not m.multivariate]
+        notes.append(
+            f"y has {int(dataset.df['y'].isna().sum())} missing value(s): each "
+            "fit fills them from its own data (linear interpolation in time, "
+            "the last value carried forward at the end); the periods with a "
+            "missing value are not scored."
+            + (f" Left out: {', '.join(out)} (multivariate)." if out else "")
+        )
     if not joint(dataset):
         out = [m.alias for m in kept if m.multivariate]
         kept = [m for m in kept if not m.multivariate]
@@ -286,7 +313,8 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
     models, left_out = usable(dataset, models)
     n = n_windows(dataset)
     train = history(dataset)
-    cv = _add_scale(_cross_validation(dataset, models, n), train, dataset.seasonality)
+    cv = _cross_validation(dataset, models, n).dropna(subset=["y"])  # unscored
+    cv = _add_scale(cv, train, dataset.seasonality)
     aliases = [m.alias for m in models]
     sel, _ = _selection(cv, n)
     eval_df = score(sel.drop(columns="scale"), train, aliases, dataset.seasonality)
@@ -351,6 +379,7 @@ def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
     the exogenous columns."""
     if model.multivariate and not joint(dataset):
         raise ValueError(usable(dataset, [model])[1])
+    model = ready(dataset, model)
     exog = uses_exog(dataset, model)
     fcst_df = TimeCopilotForecaster(models=[model]).forecast(
         df=with_exog(dataset) if exog else dataset.df,
@@ -425,7 +454,7 @@ def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
 
 def detect(dataset, model, level: int) -> tuple[pd.DataFrame, str]:
     """Points outside the model's out-of-sample interval at `level`."""
-    anomalies_df = _out_of_sample_anomalies(dataset, model, level)
+    anomalies_df = _out_of_sample_anomalies(dataset, ready(dataset, model), level)
     alias = model.alias
     anomaly_count = anomalies_df[f"{alias}-anomaly"].sum()
     total_points = len(anomalies_df)
@@ -492,11 +521,48 @@ def factual_text(result) -> dict[str, str]:
     return out
 
 
+def preprocessing(dataset, model) -> str:
+    """What was done to the data before the selected model: the dates and the
+    values added or filled, then the transformations of the model's wrappers
+    (their `preprocessing` tag), each learned in each fit. "None" when the
+    model is fitted on y as given."""
+    steps = []
+    if dataset.dates_added:
+        steps.append(
+            f"{dataset.dates_added} missing date(s) inside the series added as "
+            "missing values (utilsforecast fill_gaps)."
+        )
+    missing = int(dataset.df["y"].isna().sum())
+    if missing:
+        steps.append(
+            f"y has {missing} missing value(s); the periods with a missing "
+            "value are not scored in the comparison."
+        )
+    m = ready(dataset, model)
+    while m is not None:
+        if m.preprocessing:
+            step = f"{model.alias}: {m.preprocessing}"
+            lambdas = getattr(m, "lambdas_", None)
+            if lambdas:
+                step += (
+                    " (lambda of the last fit: "
+                    + ", ".join(f"{uid} {lam:.3f}" for uid, lam in lambdas.items())
+                    + ")"
+                )
+            steps.append(step + ".")
+        # a wrapper keeps the model it wraps in `model` (a Forecaster)
+        inner = getattr(m, "model", None)
+        m = inner if isinstance(inner, Forecaster) else None
+    return "\n".join(steps) or "None: the model is fitted on y as given."
+
+
 def report(result) -> str:
     """Markdown report of a mean analysis, from the numbers only (no LLM text)."""
     out = result.output
     lines = [f"# Forecast report: {out.selected_model}", ""]
     lines += ["## Data", out.tsfeatures_analysis, ""]
+    if getattr(result, "preprocessing_note", None):
+        lines += ["## Preprocessing", result.preprocessing_note, ""]
     lines += [f"## Model comparison ({METRIC}, lower is better)"]
     if result.eval_df is not None:
         lines += ["```", result.eval_df.to_string(index=False), "```"]
@@ -513,8 +579,6 @@ def report(result) -> str:
 
 def plot(df, fcst_df, models, anomalies_df=None):
     """The series and the forecasts of `models` (TimeCopilot's own plot)."""
-    from ..models.utils.forecaster import Forecaster
-
     return Forecaster.plot(
         df=df, forecasts_df=fcst_df, models=models, engine="matplotlib", max_ids=5
     )

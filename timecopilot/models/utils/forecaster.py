@@ -137,6 +137,11 @@ class Forecaster(_Forecaster):
     """True for the models that need a seasonal series (seasonal adjustment):
     the comparison leaves them out when the season length is 1."""
 
+    preprocessing: ClassVar[str] = ""
+    """What the model does to y before it fits, learned in each fit on the data
+    of that fit only and undone on the forecasts ("": nothing). Written in the
+    report's Preprocessing section when the model is selected."""
+
     needs_design: ClassVar[bool] = False
     """True for the causal estimators, which need `design` (the treatment, the
     instruments, the cluster) in `estimate`."""

@@ -38,6 +38,10 @@ class BoxCox(Forecaster):
 
     supported_targets = frozenset({"mean"})
     requires_positive = True
+    preprocessing = (
+        "Box-Cox transform of y (Guerrero's lambda, coreforecast), learned in "
+        "each fit; the forecasts, bounds and quantiles are transformed back"
+    )
 
     def __init__(self, model: Forecaster, alias: str | None = None):
         if model.multivariate:
@@ -119,3 +123,68 @@ class BoxCox(Forecaster):
             "is fitted on the transformed series."
         )
         return "\n".join(filter(None, [text, inner]))
+
+
+def fill_missing(df: pd.DataFrame) -> pd.DataFrame:
+    """Missing values of y filled from the data given and nothing else, per
+    series: linear interpolation in time between two observed values
+    (pandas `interpolate(method="time")`), the last observed value carried
+    forward after the last observation (nothing later is known at the end of
+    a fit), and the missing values before the first observation dropped."""
+    out = []
+    for _, s in df.groupby("unique_id", sort=False):
+        y = s.set_index("ds")["y"].interpolate(method="time", limit_area="inside")
+        y = y.ffill().to_numpy()
+        out.append(s.assign(y=y).dropna(subset=["y"]))
+    return pd.concat(out, ignore_index=True)
+
+
+class Interpolated(Forecaster):
+    """A model of one series at a time fitted on y with its missing values
+    filled by `fill_missing`, on the data of each fit only: in a
+    cross-validation, a value missing just before the cutoff is carried
+    forward, never interpolated with a value of the window it is judged on.
+    The alias stays the model's: this is how the model runs on a series with
+    missing values, not another model."""
+
+    supported_targets = frozenset({"mean"})
+    preprocessing = (
+        "missing values of y filled in each fit from the data of that fit only "
+        "(linear interpolation in time between two observed values, the last "
+        "observed value carried forward at the end)"
+    )
+
+    def __init__(self, model: Forecaster):
+        if model.multivariate:
+            raise ValueError("Interpolated wraps a model of one series at a time.")
+        self.model = model
+        self.alias = model.alias
+        self.optional = model.optional
+        self.exogenous = model.exogenous
+        self.selects_specification = model.selects_specification
+
+    def fixed_specification(self, y, freq, X=None) -> "Forecaster":
+        """The specification is chosen on the history, already filled."""
+        if not self.model.selects_specification:
+            return self
+        return Interpolated(self.model.fixed_specification(y, freq, X))
+
+    def forecast(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        level: list[int | float] | None = None,
+        quantiles: list[float] | None = None,
+        X_df: pd.DataFrame | None = None,
+        futr_exog_list: list[str] | None = None,
+    ) -> pd.DataFrame:
+        kwargs = {}
+        if self.model.exogenous:
+            kwargs = {"X_df": X_df, "futr_exog_list": futr_exog_list}
+        return self.model.forecast(
+            fill_missing(df), h, freq=freq, level=level, quantiles=quantiles, **kwargs
+        )
+
+    def inference_text(self) -> str:
+        return self.model.inference_text()

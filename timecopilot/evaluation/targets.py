@@ -52,6 +52,13 @@ class TargetSpec:
     estimate: Callable
     """estimate(df, h, freq, models, design) -> (table, notes, residuals): the
     estimation task (no forecast evaluation), see estimation.py."""
+    complete_dates: bool
+    """True: the dates missing inside a series are added, with missing
+    values, before anything else (a model of the level needs regular dates).
+    False for returns, whose calendar (trading days) is the data's own."""
+    preprocessing: Callable
+    """preprocessing(dataset, model) -> the report's Preprocessing section:
+    what was done to the data before the selected model, and nothing else."""
     mislabelled: Callable
     """mislabelled(text, fcst_df) -> sentences that give a forecast number
     under the name of another quantity (the LLM guard drops them)."""
@@ -79,6 +86,8 @@ TARGETS: dict[str, TargetSpec] = {
         compare_required=True,
         time_budget=None,
         estimate=mean.estimate,
+        complete_dates=True,
+        preprocessing=mean.preprocessing,
         mislabelled=mean.mislabelled,
     ),
     "variance": TargetSpec(
@@ -102,6 +111,8 @@ TARGETS: dict[str, TargetSpec] = {
         compare_required=True,
         time_budget=variance.TIME_BUDGET,
         estimate=variance.estimate,
+        complete_dates=False,
+        preprocessing=variance.preprocessing,
         mislabelled=variance.mislabelled,
     ),
 }

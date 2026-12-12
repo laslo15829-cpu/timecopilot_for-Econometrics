@@ -18,6 +18,7 @@ __all__ = [
     "INFERENCE_COLUMNS",
     "inference_table",
     "QuantileConverter",
+    "Residuals",
     "VolatilityFit",
     "VolatilityForecaster",
     "LogVarianceForecaster",
@@ -65,6 +66,28 @@ def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
 
 
+@dataclass
+class Residuals:
+    """The in-sample residuals of an estimated model, for the residual tests
+    of the evaluation layer (measures.residual_tests)."""
+
+    values: np.ndarray
+    """One column per equation (one for a univariate model)."""
+    names: tuple[str, ...] = ()
+    """Name of each equation of a multivariate model (empty: univariate)."""
+    regressors: np.ndarray | None = None
+    """The regressors with the constant, same rows (None: no regressor), for
+    the tests of heteroskedasticity against them."""
+    standardized: bool = False
+    """True for the residuals divided by their conditional standard deviation
+    (variance models)."""
+    ols: bool = False
+    """True when the residuals come from least squares (ARDL, VAR): the
+    CUSUM test of parameter stability then applies."""
+    n_params: int = 0
+    """Parameters estimated per equation (degrees of freedom of CUSUM)."""
+
+
 class Forecaster(_Forecaster):
     """TimeCopilot Forecaster base (extends foundationforecast)."""
 
@@ -91,6 +114,12 @@ class Forecaster(_Forecaster):
     def supports_native_futr_exog(self) -> bool:
         """Whether the model takes exogenous regressors: the `exogenous` tag."""
         return self.exogenous
+
+    def residuals(self) -> dict[str, Residuals]:
+        """The residuals of the last `estimate` (or forecast) per series, or
+        per group of series for a multivariate model; empty for the models
+        without in-sample residuals (machine learning, foundation)."""
+        return getattr(self, "residuals_", {})
 
     def estimate(
         self, df: pd.DataFrame, h: int, freq: str | None = None
@@ -198,6 +227,10 @@ class VolatilityForecaster(Forecaster):
     True: compared only when the LLM names it, within the agent's time
     budget (ML, neural and foundation models)."""
 
+    _last_std_resid: np.ndarray | None = None
+    """Standardized residuals of the last estimation (arch models), set next
+    to `_last_fit` by `_forecast_variance`."""
+
     def _forecast_variance(self, y: np.ndarray, h: int) -> np.ndarray:
         """Return the `h` forecast variances of one series of returns `y`,
         and set `self._last_fit`."""
@@ -284,13 +317,19 @@ class VolatilityForecaster(Forecaster):
         df = maybe_convert_col_to_datetime(df, "ds").sort_values(["unique_id", "ds"])
         out = []
         self.fits_: dict = {}
+        self.residuals_: dict[str, Residuals] = {}
         for uid, series in df.groupby("unique_id", sort=False):
             y = series["y"].to_numpy(dtype=float)
+            self._last_std_resid = None
             try:
                 variance = np.asarray(self._forecast_variance(y, h), dtype=float)
                 if variance.shape != (h,) or not np.all(np.isfinite(variance)):
                     raise RuntimeError("invalid variance forecast")
                 fit = self._last_fit
+                if self._last_std_resid is not None:
+                    self.residuals_[uid] = Residuals(
+                        values=self._last_std_resid[:, None], standardized=True
+                    )
             except Exception:
                 # Fallback: the sample variance of the returns, flat over h.
                 variance = np.full(h, np.var(y, ddof=1))

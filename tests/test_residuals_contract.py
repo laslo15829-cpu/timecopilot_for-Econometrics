@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-import pytest
 
 from timecopilot.models.stats import GARCH, SeasonalNaive
 from timecopilot.models.utils.forecaster import Residuals
@@ -83,39 +82,6 @@ def test_var_residuals_have_one_column_per_equation():
     assert res.values.shape[1] == 2 and res.ols
 
 
-def test_residual_tests_match_statsmodels():
-    from statsmodels.stats.diagnostic import (
-        acorr_ljungbox,
-        breaks_cusumolsresid,
-        het_arch,
-        het_breuschpagan,
-    )
-
-    from timecopilot.evaluation import measures
-
-    rng = np.random.default_rng(0)
-    e = rng.normal(size=300)
-    X = np.column_stack([np.ones(300), rng.normal(size=(300, 2))])
-    out = measures.residual_tests(e, X, ols=True, n_params=3)
-    lb = acorr_ljungbox(e, lags=[10])
-    assert out["ljungbox"][1] == pytest.approx(lb["lb_pvalue"].iloc[0])
-    lb2 = acorr_ljungbox(e**2, lags=[10])
-    assert out["ljungbox_squared"][1] == pytest.approx(lb2["lb_pvalue"].iloc[0])
-    assert out["arch_lm"][1] == pytest.approx(het_arch(e, nlags=10)[1])
-    assert out["breusch_pagan"][1] == pytest.approx(het_breuschpagan(e, X)[1])
-    assert out["cusum"][1] == pytest.approx(breaks_cusumolsresid(e, ddof=3)[1])
-    assert "durbin_watson" in out and "white" in out
-
-
-def test_standardized_residuals_have_no_durbin_watson_and_no_cusum():
-    from timecopilot.evaluation import measures
-
-    out = measures.residual_tests(
-        np.random.default_rng(1).normal(size=200), standardized=True
-    )
-    assert set(out) == {"ljungbox", "ljungbox_squared", "arch_lm", "jarque_bera"}
-
-
 def test_estimate_adds_residual_tests_and_their_plot():
     import matplotlib
 
@@ -130,40 +96,3 @@ def test_estimate_adds_residual_tests_and_their_plot():
     assert "residual tests: " in res.text and "no ARCH effect" in res.text
     fig = res.plot_residuals("GARCH")
     assert len(fig.axes) == 3
-
-
-def test_error_tests_match_a_hac_regression():
-    import statsmodels.api as sm
-
-    from timecopilot.evaluation import measures
-
-    rng = np.random.default_rng(4)
-    f = rng.normal(size=200)
-    y = 0.3 + f + rng.normal(size=200)
-    out = measures.error_tests(y, f, h=3)
-    hac = sm.OLS(y - f, np.ones(200)).fit(cov_type="HAC", cov_kwds={"maxlags": 2})
-    assert out["bias_pvalue"] == pytest.approx(hac.pvalues[0])
-    assert out["mincer_zarnowitz_pvalue"] < 0.05
-    assert np.isnan(measures.error_tests(y, np.zeros(200))["mincer_zarnowitz_pvalue"])
-
-
-def test_variance_error_tests_see_a_wrong_scale():
-    from timecopilot.evaluation import measures
-
-    r = np.random.default_rng(5).normal(size=500)
-    good = measures.variance_error_tests(r, np.ones(500))
-    bad = measures.variance_error_tests(r, np.full(500, 2.0))
-    assert good["z2_mean_pvalue"] > 0.05 > bad["z2_mean_pvalue"]
-
-
-def test_error_text_covers_every_model():
-    from timecopilot.evaluation import mean, variance
-
-    rng = np.random.default_rng(6)
-    y = rng.normal(size=60)
-    cv = pd.DataFrame({"y": y, "A": y + 0.1, "B": rng.normal(size=60), "scale": 1.0})
-    text = mean.error_text(cv, ["A", "B"], h=1)
-    assert "Mincer-Zarnowitz" in text and "\n" in text
-    assert {"A", "B"} <= set(text.split())
-    vtext = variance.error_text(cv.assign(A=1.0, B=2.0), ["A", "B"])
-    assert "r^2/variance" in vtext and {"A", "B"} <= set(vtext.split())

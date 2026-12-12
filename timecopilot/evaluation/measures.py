@@ -497,6 +497,12 @@ RESIDUAL_NULLS = {
     "driscoll_kraay": "zero coefficient, Driscoll-Kraay standard errors",
     "wild_bootstrap": "zero coefficient, wild cluster bootstrap",
     "poolability": "no fixed effects",
+    "first_stage_f": "weak instruments (first stage F)",
+    "wu_hausman": "exogenous treatment",
+    "wooldridge_overid": "valid overidentifying restrictions",
+    "sargan": "valid overidentifying restrictions",
+    "anderson_rubin": "zero effect, robust to weak instruments",
+    "rank_cragg_donald": "underidentification",
 }
 """Null hypothesis of each residual test, for the text."""
 

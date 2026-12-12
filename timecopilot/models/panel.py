@@ -10,7 +10,7 @@ import pandas as pd
 from .utils.design import Design
 from .utils.forecaster import INFERENCE_COLUMNS, Forecaster, Residuals
 
-__all__ = ["PanelFE"]
+__all__ = ["IV2SLS", "PanelFE"]
 
 WILD_BOOTSTRAP_CLUSTERS = 50
 """Below this number of clusters, the clustered standard errors are too
@@ -160,3 +160,113 @@ class PanelFE(Forecaster):
             )
             out[c] = float(res["p-value"].iloc[0])
         return out
+
+
+class IV2SLS(Forecaster):
+    """Instrumental variables by two-stage least squares (linearmodels): the
+    effect of `design.treatment` instrumented by `design.instruments`, the
+    other exogenous columns as controls, unit fixed effects when the panel
+    has several units, standard errors clustered at `design.cluster`.
+
+    Diagnostics, each from the package that implements it: first-stage F and
+    partial R² (weak instruments), Wu-Hausman (endogeneity), Wooldridge's
+    robust score test and Sargan's (overidentification, more instruments
+    than treatments), the Anderson-Rubin test of a zero effect (valid with
+    weak instruments) and the Cragg-Donald rank test (ivmodels). Not given,
+    for want of a maintained Python package: Kleibergen-Paap's rk statistics,
+    Montiel Olea-Pflueger's effective F outside pyfixest, Lee et al.'s tF."""
+
+    supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
+    exogenous: ClassVar[bool] = True
+    forecasts: ClassVar[bool] = False
+    needs_design: ClassVar[bool] = True
+
+    def __init__(self, alias: str = "IV2SLS"):
+        self.alias = alias
+
+    def forecast(self, df, h, freq=None, level=None, quantiles=None, **kwargs):
+        raise ValueError(f"{self.alias} estimates an effect and does not forecast.")
+
+    def estimate(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
+    ) -> pd.DataFrame:
+        """The effect of the treatment and the controls, with the IV
+        diagnostics as "statistic" and "diagnostic" rows. One key, "iv"."""
+        from linearmodels.iv import IV2SLS as LinearModelsIV2SLS
+
+        if design is None or design.treatment is None or not design.instruments:
+            raise ValueError(
+                f"{self.alias} needs design=Design(treatment=..., instruments=...)."
+            )
+        roles = {design.treatment, *design.instruments, design.cluster}
+        controls = [c for c in df.columns if c not in {"unique_id", "ds", "y", *roles}]
+        data = df.dropna(subset=["y", design.treatment, *design.instruments, *controls])
+        data = data.reset_index(drop=True)
+        exog = pd.DataFrame({"const": 1.0}, index=data.index)
+        if controls:
+            exog = exog.join(data[controls])
+        if data["unique_id"].nunique() > 1:
+            exog = exog.join(
+                pd.get_dummies(
+                    data["unique_id"], prefix="fe", drop_first=True, dtype=float
+                )
+            )
+        clusters = pd.Series(pd.factorize(data[design.cluster])[0], index=data.index)
+        model = LinearModelsIV2SLS(
+            data["y"], exog, data[[design.treatment]], data[list(design.instruments)]
+        )
+        res = model.fit(cov_type="clustered", clusters=clusters)
+        key = "iv"
+        shown = [design.treatment, "const", *controls]
+        rows = [
+            (key, t, res.params[t], res.std_errors[t], res.pvalues[t], "coefficient")
+            for t in shown
+        ]
+        first = res.first_stage.diagnostics.loc[design.treatment]
+        rows += [
+            (
+                key,
+                "first_stage_f",
+                first["f.stat"],
+                np.nan,
+                first["f.pval"],
+                "diagnostic",
+            ),
+            (key, "partial_r2", first["partial.rsquared"], np.nan, np.nan, "statistic"),
+        ]
+        tests = {"wu_hausman": res.wu_hausman()}
+        if len(design.instruments) > 1:
+            tests["wooldridge_overid"] = res.wooldridge_overid
+            tests["sargan"] = res.sargan
+        rows += [
+            (key, name, t.stat, np.nan, t.pval, "diagnostic")
+            for name, t in tests.items()
+        ]
+        rows += self._weak_iv_tests(data, design, exog, key)
+        rows += [
+            (key, "nobs", float(res.nobs), np.nan, np.nan, "statistic"),
+            (key, "n_clusters", float(clusters.nunique()), np.nan, np.nan, "statistic"),
+        ]
+        return pd.DataFrame(rows, columns=INFERENCE_COLUMNS)
+
+    @staticmethod
+    def _weak_iv_tests(data, design, exog, key) -> list[tuple]:
+        """Anderson-Rubin test of a zero effect and Cragg-Donald rank test
+        (ivmodels), the controls and fixed effects partialled out."""
+        from ivmodels.tests import anderson_rubin_test, rank_test
+
+        Z = data[list(design.instruments)].to_numpy(dtype=float)
+        X = data[[design.treatment]].to_numpy(dtype=float)
+        y = data["y"].to_numpy(dtype=float)
+        C = exog.drop(columns="const").to_numpy(dtype=float)
+        C = C if C.shape[1] else None
+        ar, ar_p = anderson_rubin_test(Z, X, y, beta=np.zeros(1), C=C)
+        rk, rk_p = rank_test(Z, X, C=C)
+        return [
+            (key, "anderson_rubin", float(ar), np.nan, float(ar_p), "diagnostic"),
+            (key, "rank_cragg_donald", float(rk), np.nan, float(rk_p), "diagnostic"),
+        ]

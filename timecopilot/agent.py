@@ -64,7 +64,7 @@ from .models.neural import (
     AutoPatchTSTVol,
     AutoTFTVol,
 )
-from .models.panel import PanelFE
+from .models.panel import IV2SLS, PanelFE
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
@@ -130,8 +130,10 @@ DEFAULT_MODELS: list[Forecaster] = [
     VAR(),
     VECM(),
     DynamicFactor(),
-    # panel estimator (estimate only, left out of the forecast comparison)
+    # estimators (estimate only, left out of the forecast comparison); the
+    # causal ones need design=Design(...)
     PanelFE(),
+    IV2SLS(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [

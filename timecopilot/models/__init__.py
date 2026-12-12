@@ -12,6 +12,7 @@ from .neural import AutoDeepAR, AutoNBEATS, AutoPatchTST
 from .stats import (
     ADIDA,
     IMAPA,
+    MSTL,
     AutoARIMA,
     AutoCES,
     AutoETS,
@@ -22,6 +23,7 @@ from .stats import (
     Theta,
     ZeroModel,
 )
+from .utils.preprocessing import BoxCox
 
 __all__ = [
     "ADIDA",
@@ -40,9 +42,11 @@ __all__ = [
     "AutoRandomForest",
     "AutoRidge",
     "AutoXGBoost",
+    "BoxCox",
     "CrostonClassic",
     "DynamicOptimizedTheta",
     "HistoricAverage",
+    "MSTL",
     "SeasonalNaive",
     "Theta",
     "ZeroModel",

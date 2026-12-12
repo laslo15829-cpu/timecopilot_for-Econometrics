@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Tabby(_Tabby, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class TabbyVol(LogVarianceForecaster):

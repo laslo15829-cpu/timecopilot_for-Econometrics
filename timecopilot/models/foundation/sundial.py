@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Sundial(_Sundial, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class SundialVol(LogVarianceForecaster):

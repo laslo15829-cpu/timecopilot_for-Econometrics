@@ -2,6 +2,7 @@ from copy import deepcopy
 from typing import Any
 
 import pandas as pd
+from foundationforecast.core.forecaster import quantile_column_name
 from prophet import Prophet as ProphetBase
 from threadpoolctl import threadpool_limits
 
@@ -61,7 +62,9 @@ class Prophet(ProphetBase, ParallelForecaster):
         sim_values = self.sample_posterior_predictive(df, vectorized)
         series = {}
         for q in quantiles:
-            series[f"yhat-q-{int(q * 100)}"] = self.percentile(
+            # the column name QuantileConverter reads (yhat-q-2.5 for 0.025:
+            # int(q * 100) gave yhat-q-2, and the interval was dropped)
+            series[quantile_column_name("yhat", q)] = self.percentile(
                 sim_values["yhat"], 100 * q, axis=1
             )
         return pd.DataFrame(series)

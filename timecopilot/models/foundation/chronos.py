@@ -6,6 +6,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Chronos(_Chronos, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class ChronosVol(LogVarianceForecaster):

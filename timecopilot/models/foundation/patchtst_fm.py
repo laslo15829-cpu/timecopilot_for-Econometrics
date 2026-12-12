@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class PatchTSTFM(_PatchTSTFM, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class PatchTSTFMVol(LogVarianceForecaster):

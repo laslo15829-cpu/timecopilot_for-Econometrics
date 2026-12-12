@@ -6,6 +6,7 @@ from ..utils.forecaster import Forecaster
 
 class TabPFN(_TabPFN, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 __all__ = ["TABPFN_V2_MODEL", "TABPFN_V3_MODEL", "TabPFN"]

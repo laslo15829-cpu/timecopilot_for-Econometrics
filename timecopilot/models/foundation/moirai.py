@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class Moirai(_Moirai, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class MoiraiVol(LogVarianceForecaster):

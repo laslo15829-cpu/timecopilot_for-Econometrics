@@ -446,11 +446,19 @@ def factual_text(result) -> dict[str, str]:
     }
 
 
+def preprocessing(dataset, model) -> str:
+    """The returns are never preprocessed: no date or value is added or
+    filled (an interpolated return would lower the variance)."""
+    return "None: the returns are used as given (no date or value added or filled)."
+
+
 def report(result) -> str:
     """Markdown report of a variance analysis: numbers, plus one short reason."""
     out = result.output
     lines = [f"# Volatility report: {out.selected_model}", ""]
     lines += ["## Data and diagnostics", out.tsfeatures_analysis, ""]
+    if getattr(result, "preprocessing_note", None):
+        lines += ["## Preprocessing", result.preprocessing_note, ""]
     lines += [f"## Model comparison ({METRIC}, lower is better)"]
     if result.eval_df is not None:
         lines += ["```", result.eval_df.to_string(index=False), "```"]

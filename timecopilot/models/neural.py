@@ -59,6 +59,8 @@ class AutoNHITS(Forecaster):
 
     supported_targets = frozenset({"mean"})
 
+    optional = True
+
     def __init__(
         self,
         alias: str = "AutoNHITS",
@@ -183,6 +185,8 @@ class AutoTFT(Forecaster):
 
     supported_targets = frozenset({"mean"})
 
+    optional = True
+
     def __init__(
         self,
         alias: str = "AutoTFT",
@@ -305,6 +309,8 @@ class AutoNBEATS(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+
+    optional = True
 
     def __init__(
         self,
@@ -431,6 +437,8 @@ class AutoDeepAR(Forecaster):
 
     supported_targets = frozenset({"mean"})
 
+    optional = True
+
     def __init__(
         self,
         alias: str = "AutoDeepAR",
@@ -553,6 +561,8 @@ class AutoPatchTST(Forecaster):
     """
 
     supported_targets = frozenset({"mean"})
+
+    optional = True
 
     def __init__(
         self,

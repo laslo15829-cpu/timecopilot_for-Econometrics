@@ -29,6 +29,23 @@ def warn_user(message: str, stacklevel: int = 2) -> None:
     _warnings.warn(message, UserWarning, stacklevel=stacklevel + 1)
 
 
+def _fill_dates(df: pd.DataFrame, freq: str) -> tuple[pd.DataFrame, int]:
+    """The dates missing inside each series (utilsforecast fill_gaps, from the
+    first to the last date of the series), added with missing values, with a
+    warning (a model of the level needs regular dates), and their number."""
+    from utilsforecast.preprocessing import fill_gaps
+
+    full = fill_gaps(df, freq=freq, start="per_serie", end="per_serie")
+    added = len(full) - len(df)
+    if added:
+        warn_user(
+            f"{added} missing date(s) inside the series added as missing values.",
+            stacklevel=4,
+        )
+    full = full.sort_values(["unique_id", "ds"], kind="stable")
+    return full.reset_index(drop=True), added
+
+
 def split_exog(
     df: pd.DataFrame, h: int, freq: str, X_df: pd.DataFrame | None
 ) -> tuple[pd.DataFrame, pd.DataFrame | None, pd.DataFrame | None, str]:
@@ -215,6 +232,9 @@ class ExperimentDatasetParser:
         params.target, note = ExperimentDatasetParser._resolve_target(
             target, query, params.target
         )
+        dates_added = 0
+        if get_target(params.target).complete_dates:
+            df, dates_added = _fill_dates(df, params.freq)
         y_df, exog_df, future, exog_note = split_exog(df, params.h, params.freq, X_df)
         return ExperimentDataset(
             df=y_df,
@@ -222,6 +242,7 @@ class ExperimentDatasetParser:
             exog_df=exog_df,
             X_df=future,
             exog_note=exog_note,
+            dates_added=dates_added,
             raw_df=df,
             raw_X_df=X_df,
             **params.dict(),
@@ -337,6 +358,9 @@ class ExperimentDataset:
     last h observed values when the columns are lagged by h)."""
     exog_note: str = ""
     """How the exogenous columns are used; added to the comparison text."""
+    dates_added: int = 0
+    """Dates missing inside the series and added with missing values before
+    anything else (see _fill_dates; mean only). Written in the report."""
     raw_df: pd.DataFrame | None = None
     """The input as given (with its exogenous columns), to analyze it again."""
     raw_X_df: pd.DataFrame | None = None

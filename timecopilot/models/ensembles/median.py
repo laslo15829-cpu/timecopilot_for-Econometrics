@@ -7,6 +7,7 @@ from ..utils.forecaster import Forecaster, QuantileConverter
 
 class MedianEnsemble(Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
     def __init__(self, models: list[Forecaster], alias: str = "MedianEnsemble"):
         # fmt: off

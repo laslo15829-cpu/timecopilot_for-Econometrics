@@ -20,6 +20,9 @@ from statsforecast.models import (
     IMAPA as _IMAPA,
 )
 from statsforecast.models import (
+    MSTL as _MSTL,
+)
+from statsforecast.models import (
     AutoARIMA as _AutoARIMA,
 )
 from statsforecast.models import (
@@ -1915,6 +1918,60 @@ class Theta(Forecaster):
             quantiles=quantiles,
         )
         return fcst_df
+
+
+class MSTL(Forecaster):
+    """Seasonal adjustment, then a model of the adjusted series
+    (statsforecast MSTL; Bandara, Hyndman and Bergmeir, 2021).
+
+    In each fit, STL (Cleveland et al., 1990; LOESS) splits the series into
+    seasonal components and the rest, on the data of that fit only; AutoETS
+    forecasts the seasonally adjusted series and the last season of each
+    seasonal component is added back. This is the deseasonalization step of
+    forecasting practice, learned in each window like any fit. It needs a
+    seasonal series (season length of at least 2).
+    """
+
+    supported_targets = frozenset({"mean"})
+    seasonal_only = True
+    preprocessing = (
+        "seasonal adjustment of y (STL, statsforecast MSTL), learned in each "
+        "fit; the last season of each seasonal component is added back to the "
+        "forecasts"
+    )
+
+    def __init__(self, season_length: int | None = None, alias: str = "MSTL"):
+        """
+        Args:
+            season_length (int, optional): Number of observations per unit of
+                time. If None, it is inferred from the frequency.
+            alias (str): Custom name of the model.
+        """
+        self.season_length = season_length
+        self.alias = alias
+
+    def forecast(
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        level: list[int | float] | None = None,
+        quantiles: list[float] | None = None,
+    ) -> pd.DataFrame:
+        """Point forecasts and, optionally, intervals or quantiles of each
+        series (see `AutoETS.forecast` for the arguments)."""
+        inferred_freq = self._maybe_infer_freq(df, freq)
+        season_length = self._maybe_get_seasonality(inferred_freq)
+        if season_length < 2:
+            raise ValueError(f"{self.alias} needs a seasonal series.")
+        return run_statsforecast_model(
+            model=_MSTL(season_length=season_length, alias=self.alias),
+            df=df,
+            h=h,
+            freq=inferred_freq,
+            level=level,
+            quantiles=quantiles,
+        )
 
 
 class ZeroModel(Forecaster):

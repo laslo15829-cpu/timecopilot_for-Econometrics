@@ -5,6 +5,7 @@ from ..utils.forecaster import Forecaster, LogVarianceForecaster
 
 class TiRex(_TiRex, Forecaster):
     supported_targets = frozenset({"mean"})
+    optional = True
 
 
 class TiRexVol(LogVarianceForecaster):

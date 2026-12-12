@@ -1,6 +1,7 @@
 import re
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,7 @@ from .models.stats import (
     HARCH,
     HARGARCH,
     IMAPA,
+    MSTL,
     TARCH,
     AutoARIMA,
     AutoARIMAVol,
@@ -102,6 +104,7 @@ from .models.stats import (
 )
 from .models.utils.design import Design
 from .models.utils.forecaster import maybe_infer_freq
+from .models.utils.preprocessing import BoxCox
 from .utils.experiment_handler import (
     ExperimentDataset,
     ExperimentDatasetParser,
@@ -121,6 +124,13 @@ DEFAULT_MODELS: list[Forecaster] = [
     Theta(),
     ZeroModel(),
     Prophet(),
+    # preprocessing learned in each fit: seasonal adjustment (STL), and the
+    # Box-Cox transform (Guerrero's lambda) under the models of forecasting
+    # practice that use it (Hyndman and Athanasopoulos, FPP, 5.1 and 9.10)
+    MSTL(),
+    BoxCox(AutoARIMA()),
+    BoxCox(AutoETS()),
+    BoxCox(Theta()),
     # econometric models of the level, with exogenous regressors (statsmodels)
     SARIMAX(),
     ARDL(),
@@ -1260,7 +1270,7 @@ class TimeCopilot:
                 required = [
                     alias
                     for alias, m in self.models_by_target[spec.name].items()
-                    if not getattr(m, "optional", False)
+                    if not m.optional
                 ]
                 models = [*required, *(m for m in models if m not in required)]
             if spec.baseline not in models:
@@ -1291,6 +1301,7 @@ class TimeCopilot:
             (callable_model,) = self._pick_models(ctx.deps.target, [model])
             self.fcst_df, self.fits, note = spec.forecast(ctx.deps, callable_model)
             self.forecast_note = note
+            self.preprocessing_note = spec.preprocessing(ctx.deps, callable_model)
             text = _transform_fcst_to_text(self.fcst_df)
             return f"{text}\n{note}" if note else text
 
@@ -1385,6 +1396,7 @@ class TimeCopilot:
         "cv_df",
         "compare_note",
         "forecast_note",
+        "preprocessing_note",
         "eval_forecasters",
     )
 
@@ -1412,10 +1424,7 @@ class TimeCopilot:
         models = self.models_by_target[spec.name]
         extra = spec.instructions.format(
             models=", ".join(models),
-            optional=", ".join(
-                a for a, m in models.items() if getattr(m, "optional", False)
-            )
-            or "none",
+            optional=", ".join(a for a, m in models.items() if m.optional) or "none",
         )
         warning = spec.check_input(self.dataset.df)
         if warning:
@@ -1437,6 +1446,15 @@ class TimeCopilot:
         for field, text in spec.factual_text(result).items():
             setattr(result.output, field, text)
         result.report = spec.report(result)
+        # result.plot(): the series, the forecast of the selected model and
+        # its anomalies (VaR backtest for the variance), by the target's plot
+        result.plot = partial(
+            spec.plot,
+            self.dataset.df,
+            result.fcst_df,
+            [result.output.selected_model],
+            result.anomalies_df,
+        )
         if self.dataset.target_note:
             result.report = f"> {self.dataset.target_note}\n\n{result.report}"
         return result

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .utils.design import Design
 from .utils.forecaster import (
     Forecaster,
     QuantileConverter,
@@ -195,7 +196,11 @@ class EconometricForecaster(Forecaster):
         return model, res
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame:
         """Each series estimated on all its data, its exogenous columns as
         contemporaneous regressors: coefficients with standard errors and
@@ -494,7 +499,11 @@ class MultivariateForecaster(Forecaster):
             self.residuals_ = {}
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame:
         """The series of the panel estimated jointly on all their dates, the
         exogenous columns as contemporaneous regressors: coefficients named

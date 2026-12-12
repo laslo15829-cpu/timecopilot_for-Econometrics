@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from ..models.utils.design import Design
 from ..models.utils.forecaster import INFERENCE_COLUMNS, Residuals
 from .measures import RESIDUAL_NULLS, SIGNIFICANCE, residual_tests
 
@@ -75,7 +76,7 @@ def diagnostic_rows(uid: str, residuals: Residuals) -> pd.DataFrame:
 
 
 def estimate_models(
-    df: pd.DataFrame, h: int, freq: str, models
+    df: pd.DataFrame, h: int, freq: str, models, design: Design | None = None
 ) -> tuple[pd.DataFrame, list[str], dict[tuple[str, str], Residuals]]:
     """`Forecaster.estimate` of each model on `df`. Returns the table of all
     the models (column "model" added; the residual tests of each fit as
@@ -85,7 +86,7 @@ def estimate_models(
     tables, none, notes, residuals = [], [], [], {}
     for model in models:
         try:
-            table = model.estimate(df, h=h, freq=freq)
+            table = model.estimate(df, h=h, freq=freq, design=design)
         except ValueError as error:
             notes.append(f"{model.alias} left out: {error}")
             continue

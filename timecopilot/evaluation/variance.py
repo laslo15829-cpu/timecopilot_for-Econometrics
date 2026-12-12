@@ -14,6 +14,7 @@ import pandas as pd
 from utilsforecast.evaluation import evaluate
 
 from ..forecaster import TimeCopilotForecaster
+from ..models.utils.design import Design
 from . import estimation
 from .measures import (
     add_risk_columns,
@@ -502,7 +503,9 @@ def plot(df, fcst_df, model, backtest_df=None, unique_id=None, last=TEST_DAYS):
     return fig
 
 
-def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
+def estimate(
+    df: pd.DataFrame, h: int, freq: str, models, design: Design | None = None
+) -> tuple:
     """Estimation of the variance models on all the returns (no forecast
     evaluation). Only the models that are always compared (not `optional`)
     are estimated: the optional ones (machine learning, neural, foundation)
@@ -511,7 +514,7 @@ def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
     keys = ["unique_id", "ds", "y"]
     extra = [c for c in df.columns if c not in keys]
     table, notes, residuals = estimation.estimate_models(
-        df[keys], h, freq, [m for m in models if not m.optional]
+        df[keys], h, freq, [m for m in models if not m.optional], design
     )
     if extra:
         notes.append(

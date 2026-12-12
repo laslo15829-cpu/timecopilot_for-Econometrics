@@ -496,8 +496,8 @@ RESIDUAL_NULLS = {
     "cusum": "stable coefficients",
     "driscoll_kraay": "zero coefficient, Driscoll-Kraay standard errors",
     "wild_bootstrap": "zero coefficient, wild cluster bootstrap",
-    "poolability": "no fixed effects",
-    "first_stage_f": "weak instruments (first stage F)",
+    "poolability": "no fixed effects (pooled OLS valid)",
+    "first_stage_f": "irrelevant instruments (first-stage coefficients zero)",
     "wu_hausman": "exogenous treatment",
     "wooldridge_overid": "valid overidentifying restrictions",
     "sargan": "valid overidentifying restrictions",
@@ -590,11 +590,19 @@ KPSS: stationarity; Zivot-Andrews allows one break in the level and trend)."""
 
 
 def unit_root_pvalues(y) -> dict[str, float]:
-    """p-value of each test of UNIT_ROOT_TESTS (arch.unitroot, lags by AIC)."""
+    """p-value of each test of UNIT_ROOT_TESTS (arch.unitroot, lags by AIC);
+    nan for a test that the series is too short to run (arch refuses it)."""
     import arch.unitroot as ur
+    from arch.utility.exceptions import InfeasibleTestException
 
     y = np.asarray(y, dtype=float)
-    return {name: float(getattr(ur, name)(y).pvalue) for name in UNIT_ROOT_TESTS}
+    out = {}
+    for name in UNIT_ROOT_TESTS:
+        try:
+            out[name] = float(getattr(ur, name)(y).pvalue)
+        except InfeasibleTestException:  # too few observations for this test
+            out[name] = float("nan")
+    return out
 
 
 BREAK_TRIMMING = 0.15

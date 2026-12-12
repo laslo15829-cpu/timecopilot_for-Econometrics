@@ -512,7 +512,12 @@ def estimate(
             "Exogenous regressors, in this order (statsmodels names them by "
             f"position: x1 or x0.L0 for the first): {', '.join(cols)}."
         )
-    return table, [*notes, *input_tests(df, cols)], residuals
+    # the time-series tests of the data, per series, serve the time-series
+    # models; the estimators that do not forecast (panels, IV, DML) treat the
+    # series as units and do without them
+    if any(m.forecasts for m in models):
+        notes = [*notes, *input_tests(df, cols)]
+    return table, notes, residuals
 
 
 def input_tests(df: pd.DataFrame, cols: list[str]) -> list[str]:

@@ -76,6 +76,7 @@ dependencies = [
   "lightgbm>=4.6.0",
   "lightning-utilities>=0.15.2",
   "lightning>=2.4.0",
+  "linearmodels>=7.0,<7.1",
   "logfire>=4.11.0",
   "matplotlib>=3.10.6",
   "mlforecast>=1.0.2",
@@ -105,6 +106,7 @@ dependencies = [
   "tsfeatures>=0.4.5",
   "utilsforecast[plotting]>=0.2.15",
   "vartests>=0.4.1",
+  "wildboottest>=0.3.2",
   "xgboost>=3.2.0",
 ]
 description = "The GenAI Forecasting Agent · LLMs × Time Series Foundation Models"

@@ -68,6 +68,7 @@ def diagnostic_rows(uid: str, residuals: Residuals) -> pd.DataFrame:
             standardized=residuals.standardized,
             ols=residuals.ols,
             n_params=residuals.n_params,
+            ordered=residuals.ordered,
         )
         prefix = f"{name}: " if name else ""
         for test, (stat, p) in tests.items():
@@ -259,6 +260,12 @@ def academic_table(
             cell["S.d. of y"] = f"{y.std():.4g}"
         cell["Exogenous regressors"] = "Yes" if exog else "No"
         cell["Standard errors"] = "Model-based (likelihood or OLS)"
+        if "n_units" in stat:  # panel estimators
+            cell["Units"] = f"{stat['n_units']:.0f}"
+            cell["Clusters"] = f"{stat['n_clusters']:.0f}"
+            cell["Standard errors"] = "Clustered"
+            for name in ("r2_within", "r2_between", "r2_overall"):
+                cell[name] = f"{stat[name]:.4g}"
         for name in ("llf", "aic", "bic", "hqic"):
             if name in stat:
                 cell[name.upper() if name != "llf" else "Log-likelihood"] = (
@@ -270,10 +277,15 @@ def academic_table(
         cols[f"{model} ({uid})" if part["unique_id"].nunique() > 1 else model] = cell
     footer = [
         "Observations",
+        "Units",
+        "Clusters",
         "Mean of y",
         "S.d. of y",
         "Exogenous regressors",
         "Standard errors",
+        "r2_within",
+        "r2_between",
+        "r2_overall",
         "Log-likelihood",
         "AIC",
         "BIC",

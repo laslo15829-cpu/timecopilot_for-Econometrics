@@ -64,6 +64,7 @@ from .models.neural import (
     AutoPatchTSTVol,
     AutoTFTVol,
 )
+from .models.panel import PanelFE
 from .models.prophet import Prophet
 from .models.stats import (
     ADIDA,
@@ -129,6 +130,8 @@ DEFAULT_MODELS: list[Forecaster] = [
     VAR(),
     VECM(),
     DynamicFactor(),
+    # panel estimator (estimate only, left out of the forecast comparison)
+    PanelFE(),
 ]
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [

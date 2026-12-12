@@ -41,9 +41,10 @@ INFERENCE_COLUMNS = [
     "kind",
 ]
 """Columns of `Forecaster.estimate`. kind: "coefficient" (with standard
-error and p-value), "statistic" (fit statistics and residual tests: no
-standard error) or "importance" (permutation importance of a machine
-learning model: no standard error, no p-value)."""
+error and p-value), "statistic" (fit statistics: no standard error),
+"importance" (permutation importance of a machine learning model: no
+standard error, no p-value) or "diagnostic" (a test: the statistic or the
+coefficient it is about, and its p-value)."""
 
 
 def inference_table(fits: dict, statistics: dict | None = None) -> pd.DataFrame:
@@ -88,6 +89,9 @@ class Residuals:
     CUSUM test of parameter stability then applies."""
     n_params: int = 0
     """Parameters estimated per equation (degrees of freedom of CUSUM)."""
+    ordered: bool = True
+    """False for the stacked residuals of a panel, which have no common time
+    order: the tests of autocorrelation and stability are then skipped."""
 
 
 class Forecaster(_Forecaster):

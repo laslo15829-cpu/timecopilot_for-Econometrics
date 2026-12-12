@@ -413,6 +413,17 @@ squares and cross products: beyond 5 regressors (20 terms with the constant)
 it loses its power on the samples of this tool, and only Breusch-Pagan runs."""
 
 
+def _heteroskedasticity(out: dict, e: np.ndarray, X: np.ndarray) -> None:
+    """Breusch-Pagan, and White up to MAX_WHITE_REGRESSORS (statsmodels)."""
+    from statsmodels.stats.diagnostic import het_breuschpagan, het_white
+
+    bp = het_breuschpagan(e, X)
+    out["breusch_pagan"] = (float(bp[0]), float(bp[1]))
+    if 1 < X.shape[1] <= MAX_WHITE_REGRESSORS + 1:
+        wh = het_white(e, X)
+        out["white"] = (float(wh[0]), float(wh[1]))
+
+
 def residual_tests(
     resid,
     regressors=None,
@@ -420,6 +431,7 @@ def residual_tests(
     ols: bool = False,
     n_params: int = 0,
     lags: int | None = None,
+    ordered: bool = True,
 ) -> dict[str, tuple[float, float]]:
     """Tests of the residuals of an estimated model, {name: (statistic,
     p-value)} (p-value nan for Durbin-Watson, which has no p-value in
@@ -442,8 +454,6 @@ def residual_tests(
         acorr_ljungbox,
         breaks_cusumolsresid,
         het_arch,
-        het_breuschpagan,
-        het_white,
     )
     from statsmodels.stats.stattools import durbin_watson
 
@@ -452,6 +462,13 @@ def residual_tests(
     e = e[keep]
     lags = lags or max(1, min(RESIDUAL_LAGS, len(e) // 5))
     out = {}
+    if not ordered:
+        # stacked panel residuals: no time order, only the tests that need none
+        jb = stats.jarque_bera(e)
+        out["jarque_bera"] = (float(jb.statistic), float(jb.pvalue))
+        if regressors is not None:
+            _heteroskedasticity(out, e, np.asarray(regressors, dtype=float)[keep])
+        return out
     for name, series in (("ljungbox", e), ("ljungbox_squared", e**2)):
         lb = acorr_ljungbox(series, lags=[lags])
         out[name] = (float(lb["lb_stat"].iloc[0]), float(lb["lb_pvalue"].iloc[0]))
@@ -462,12 +479,7 @@ def residual_tests(
     if not standardized:
         out["durbin_watson"] = (float(durbin_watson(e)), float("nan"))
     if regressors is not None:
-        X = np.asarray(regressors, dtype=float)[keep]
-        bp = het_breuschpagan(e, X)
-        out["breusch_pagan"] = (float(bp[0]), float(bp[1]))
-        if 1 < X.shape[1] <= MAX_WHITE_REGRESSORS + 1:
-            wh = het_white(e, X)
-            out["white"] = (float(wh[0]), float(wh[1]))
+        _heteroskedasticity(out, e, np.asarray(regressors, dtype=float)[keep])
     if ols:
         stat, p, _ = breaks_cusumolsresid(e, ddof=n_params)
         out["cusum"] = (float(stat), float(p))
@@ -482,6 +494,9 @@ RESIDUAL_NULLS = {
     "breusch_pagan": "homoskedasticity",
     "white": "homoskedasticity",
     "cusum": "stable coefficients",
+    "driscoll_kraay": "zero coefficient, Driscoll-Kraay standard errors",
+    "wild_bootstrap": "zero coefficient, wild cluster bootstrap",
+    "poolability": "no fixed effects",
 }
 """Null hypothesis of each residual test, for the text."""
 

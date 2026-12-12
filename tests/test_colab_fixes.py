@@ -13,13 +13,20 @@ from statsmodels.tsa.vector_ar.vecm import VECM as SMVECM
 
 from timecopilot.evaluation import mean, measures
 from timecopilot.models.econometrics import (
+    ARDL,
     VAR,
     VECM,
     _residuals,
     _var_lags,
     var_max_lags,
 )
-from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
+from timecopilot.models.prophet import Prophet
+from timecopilot.models.stats import AutoCES
+from timecopilot.utils.experiment_handler import (
+    DatasetParams,
+    ExperimentDataset,
+    ExperimentDatasetParser,
+)
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -132,3 +139,27 @@ def test_features_of_each_series_are_its_own():
     n = len(mean.history(tc.dataset)) // 2
     assert (feats["series_length"] == n).all()
     assert feats.loc["walk", "x_acf1"] > 0.8 > abs(feats.loc["noise", "x_acf1"])
+
+
+def _nile():
+    nile = sm.datasets.nile.load_pandas().data
+    ds = pd.to_datetime(nile["year"].astype(int).astype(str) + "-01-01")
+    return pd.DataFrame({"unique_id": "Nile", "ds": ds, "y": nile["volume"]})
+
+
+@pytest.mark.parametrize("model", [ARDL(), AutoCES()])
+def test_anomalies_of_an_annual_series(model):
+    """Annual series: the season is one year, so two seasons are two values;
+    a model with lags or a state-space model starts its windows after the
+    comparison's history instead of crashing (Colab, Nile)."""
+    dataset = ExperimentDataset(df=_nile(), freq="YS", h=5, seasonality=1)
+    anomalies, text = mean.detect(dataset, model, 95)
+    assert len(anomalies) > 0 and f"{model.alias}-anomaly" in anomalies
+
+
+def test_prophet_gives_its_intervals():
+    """The interval columns are named as QuantileConverter reads them
+    (Prophet-q-2.5, not Prophet-q-2): without them the anomaly tool failed."""
+    fc = Prophet().forecast(_nile(), h=2, freq="YS", level=[95])
+    assert {"Prophet-lo-95", "Prophet-hi-95"} <= set(fc.columns)
+    assert (fc["Prophet-lo-95"] < fc["Prophet"]).all()

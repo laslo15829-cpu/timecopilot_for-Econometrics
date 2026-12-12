@@ -395,6 +395,32 @@ def forecast(dataset, model) -> tuple[pd.DataFrame, None, str]:
     )
 
 
+def _series_anomalies(model, series, freq: str, h: int, level: int, first: int):
+    """The rolling windows of one series after a first fit of two seasons. A
+    model that cannot be estimated on so few values (a model with lags, or a
+    state-space model, on an annual series whose season is one year) starts
+    after the history of the comparison instead (`first` values), on which it
+    was estimated in the comparison."""
+    for first_fit in (2 * h, max(first, 2 * h)):
+        windows = max((len(series) - first_fit) // h, 1)
+        y = series["y"].to_numpy(dtype=float)[: len(series) - windows * h]
+        try:
+            fitted = model.fixed_specification(y, freq)
+            cv = fitted.cross_validation(
+                df=series[["unique_id", "ds", "y"]],
+                h=h,
+                freq=freq,
+                n_windows=windows,
+                level=[level],
+            )
+            if f"{model.alias}-lo-{level}" not in cv.columns:
+                raise ValueError(f"{model.alias} gave no interval.")
+            return cv
+        except Exception:
+            if first_fit >= first:
+                raise
+
+
 def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
     """Values outside the model's own prediction interval at `level`, over
     rolling windows of one season after the first two seasons of each series:
@@ -423,18 +449,11 @@ def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
             )
         )
     else:
+        held_out = n_windows(dataset) * dataset.h  # the comparison's windows
         for _, series in dataset.df.groupby("unique_id", sort=False):
-            windows = max((len(series) - first_fit) // h, 1)
-            y = series["y"].to_numpy(dtype=float)[: len(series) - windows * h]
-            fitted = model.fixed_specification(y, dataset.freq)
+            first = len(series) - held_out
             parts.append(
-                fitted.cross_validation(
-                    df=series[["unique_id", "ds", "y"]],
-                    h=h,
-                    freq=dataset.freq,
-                    n_windows=windows,
-                    level=[level],
-                )
+                _series_anomalies(model, series, dataset.freq, h, level, first)
             )
     cv = pd.concat(parts, ignore_index=True)
     cv[f"{model.alias}-anomaly"] = (cv["y"] < cv[lo]) | (cv["y"] > cv[hi])

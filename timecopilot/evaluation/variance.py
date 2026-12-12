@@ -21,6 +21,7 @@ from .measures import (
     check_no_nan,
     describe_fits,
     dm_summary,
+    error_table,
     looks_like_prices,
     mcs_summary,
     mean_path,
@@ -28,6 +29,7 @@ from .measures import (
     qlike_pointwise,
     tail_factors,
     variance_diagnostics,
+    variance_error_tests,
 )
 
 BASELINE = "EWMA"
@@ -251,6 +253,8 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
         + dm_summary(cv, eval_df, aliases, baseline=BASELINE)
         + "\n"
         + mcs_summary(cv, aliases)
+        + "\n"
+        + error_text(cv, aliases)
     )
     if skipped:
         note += (
@@ -258,6 +262,20 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
             f"{', '.join(skipped)}."
         )
     return eval_df, cv, note
+
+
+ERRORS_HEAD = (
+    "One-day-ahead variance forecasts of every model against the realized "
+    "returns (null hypotheses: the mean of r^2/variance is 1, with Newey-West "
+    "standard errors; no autocorrelation of r^2/variance):"
+)
+
+
+def error_text(cv: pd.DataFrame, models: list[str]) -> str:
+    """Calibration tests of every model on the one-day-ahead
+    forecasts (measures.variance_error_tests), as a table in text."""
+    table = error_table(cv, models, variance_error_tests)
+    return ERRORS_HEAD + "\n" + table.to_string(index=False, float_format="%.3g")
 
 
 def _period_text(n_sel: int, n_bt: int) -> str:
@@ -380,6 +398,8 @@ def factual_text(result) -> dict[str, str]:
                 + dm_summary(cv_df, result.eval_df, models, baseline=BASELINE)
                 + "\n"
                 + mcs_summary(cv_df, models)
+                + "\n"
+                + error_text(cv_df, models)
             )
         reason = (
             f"{model} has a {METRIC} of {scores[model]:.4f}, against "

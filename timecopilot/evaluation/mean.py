@@ -14,6 +14,8 @@ from . import estimation
 from .measures import (
     check_no_nan,
     dm_summary,
+    error_table,
+    error_tests,
     granger_pairs,
     granger_summary,
     integration_order,
@@ -270,9 +272,27 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
         granger_pairs(train) if any(m.multivariate for m in models) else "",
         dm_summary(sel, eval_df, aliases, BASELINE, dataset.h, losses=losses),
         mcs_summary(sel, aliases, losses=losses),
+        error_text(sel, aliases, dataset.h),
         diagnostics(train, dataset.seasonality),
     ]
     return eval_df, cv, "\n".join(filter(None, note))
+
+
+ERRORS_HEAD = (
+    "Out-of-sample forecast errors of every model, scaled by the in-sample "
+    "MAE of the seasonal naive method so that the series can be pooled "
+    "(null hypotheses: unbiased; Mincer-Zarnowitz a=0 and b=1; Newey-West "
+    "standard errors over h-1 lags; indicative on few windows, where these "
+    "tests reject too often):"
+)
+
+
+def error_text(cv: pd.DataFrame, models: list[str], h: int) -> str:
+    """Bias and Mincer-Zarnowitz tests of every model on the comparison
+    windows (measures.error_tests), as a table in text."""
+    scaled = cv.assign(**{c: cv[c] / cv["scale"] for c in ["y", *models]})
+    table = error_table(scaled, models, partial(error_tests, h=h))
+    return ERRORS_HEAD + "\n" + table.to_string(index=False, float_format="%.3g")
 
 
 def after_choice(cv: pd.DataFrame | None, model: str) -> str:

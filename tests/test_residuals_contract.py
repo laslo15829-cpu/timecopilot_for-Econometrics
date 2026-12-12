@@ -154,3 +154,16 @@ def test_variance_error_tests_see_a_wrong_scale():
     good = measures.variance_error_tests(r, np.ones(500))
     bad = measures.variance_error_tests(r, np.full(500, 2.0))
     assert good["z2_mean_pvalue"] > 0.05 > bad["z2_mean_pvalue"]
+
+
+def test_error_text_covers_every_model():
+    from timecopilot.evaluation import mean, variance
+
+    rng = np.random.default_rng(6)
+    y = rng.normal(size=60)
+    cv = pd.DataFrame({"y": y, "A": y + 0.1, "B": rng.normal(size=60), "scale": 1.0})
+    text = mean.error_text(cv, ["A", "B"], h=1)
+    assert "Mincer-Zarnowitz" in text and "\n" in text
+    assert {"A", "B"} <= set(text.split())
+    vtext = variance.error_text(cv.assign(A=1.0, B=2.0), ["A", "B"])
+    assert "r^2/variance" in vtext and {"A", "B"} <= set(vtext.split())

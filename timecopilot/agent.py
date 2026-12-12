@@ -697,6 +697,9 @@ class TimeCopilot:
                 models[spec.baseline] = spec.make_baseline()
             self.models_by_target[name] = models
         self.forecasters = self.models_by_target["mean"]
+        # the estimators that do not forecast (panels, IV, DML) run only in
+        # estimate: the forecasting agent is not offered them
+        forecasting = [a for a, m in self.forecasters.items() if m.forecasts]
         self.system_prompt = f"""
         You're a forecasting expert. You will be given a time series 
         as a list of numbers and your task is to determine the best model for it. 
@@ -708,7 +711,7 @@ class TimeCopilot:
 
         2. cross_validation_tool: Performs cross-validation for one or more models.
         Takes a list of model names and returns their cross-validation results.
-        Available models are: {", ".join(self.forecasters.keys())}
+        Available models are: {", ".join(forecasting)}
 
         3. forecast_tool: Generates forecasts using a selected model.
         Takes a model name and returns forecasted values.

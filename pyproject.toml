@@ -95,6 +95,7 @@ dependencies = [
   "pandas>=2.2.0 ; python_full_version >= '3.13'",
   "peft>=0.20.0,<1",
   "plotly>=6.3.1",
+  "polars>=2.0.0 ; python_full_version >= '3.12'",
   "prophet>=1.1.7",
   "pydantic-ai>=0.7.0",
   "pytorch-lightning==2.4.0",

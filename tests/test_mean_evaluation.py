@@ -88,6 +88,8 @@ def test_every_default_mean_model_declares_if_it_selects():
         "AutoARIMA",
         "AutoETS",
         "AutoCES",
+        "AutoARIMABoxCox",
+        "AutoETSBoxCox",
         "SARIMAX",
         "ARDL",
         "UnobservedComponentsX",

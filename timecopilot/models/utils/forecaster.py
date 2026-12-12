@@ -129,6 +129,14 @@ class Forecaster(_Forecaster):
     it, within the agent's time budget (ML, neural and foundation models,
     ensembles)."""
 
+    requires_positive: ClassVar[bool] = False
+    """True for the models defined on positive values only (Box-Cox): the
+    comparison leaves them out on a series with zeros or negative values."""
+
+    seasonal_only: ClassVar[bool] = False
+    """True for the models that need a seasonal series (seasonal adjustment):
+    the comparison leaves them out when the season length is 1."""
+
     needs_design: ClassVar[bool] = False
     """True for the causal estimators, which need `design` (the treatment, the
     instruments, the cluster) in `estimate`."""

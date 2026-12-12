@@ -151,8 +151,9 @@ def joint(dataset) -> bool:
 
 def usable(dataset, models) -> tuple[list, str]:
     """The models that can run on the dataset, and a note on those left out
-    (the estimators that do not forecast; the multivariate models without a
-    joint panel)."""
+    (the estimators that do not forecast; the models of positive values on a
+    series with zeros or negative values; the seasonal adjustment on a series
+    without season; the multivariate models without a joint panel)."""
     notes = []
     estimators = [m.alias for m in models if not m.forecasts]
     if estimators:
@@ -161,6 +162,22 @@ def usable(dataset, models) -> tuple[list, str]:
             "forecast: see TimeCopilot.estimate)."
         )
     kept = [m for m in models if m.forecasts]
+    if (dataset.df["y"] <= 0).any():
+        out = [m.alias for m in kept if m.requires_positive]
+        kept = [m for m in kept if not m.requires_positive]
+        if out:
+            notes.append(
+                f"Left out: {', '.join(out)} (defined on positive values only; "
+                "y has zeros or negative values)."
+            )
+    if dataset.seasonality < 2:
+        out = [m.alias for m in kept if m.seasonal_only]
+        kept = [m for m in kept if not m.seasonal_only]
+        if out:
+            notes.append(
+                f"Left out: {', '.join(out)} (they need a seasonal series; the "
+                "season length is 1)."
+            )
     if not joint(dataset):
         out = [m.alias for m in kept if m.multivariate]
         kept = [m for m in kept if not m.multivariate]

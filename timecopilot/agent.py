@@ -79,6 +79,7 @@ from .models.stats import (
     HARCH,
     HARGARCH,
     IMAPA,
+    MSTL,
     TARCH,
     AutoARIMA,
     AutoARIMAVol,
@@ -103,6 +104,7 @@ from .models.stats import (
 )
 from .models.utils.design import Design
 from .models.utils.forecaster import maybe_infer_freq
+from .models.utils.preprocessing import BoxCox
 from .utils.experiment_handler import (
     ExperimentDataset,
     ExperimentDatasetParser,
@@ -122,6 +124,13 @@ DEFAULT_MODELS: list[Forecaster] = [
     Theta(),
     ZeroModel(),
     Prophet(),
+    # preprocessing learned in each fit: seasonal adjustment (STL), and the
+    # Box-Cox transform (Guerrero's lambda) under the models of forecasting
+    # practice that use it (Hyndman and Athanasopoulos, FPP, 5.1 and 9.10)
+    MSTL(),
+    BoxCox(AutoARIMA()),
+    BoxCox(AutoETS()),
+    BoxCox(Theta()),
     # econometric models of the level, with exogenous regressors (statsmodels)
     SARIMAX(),
     ARDL(),

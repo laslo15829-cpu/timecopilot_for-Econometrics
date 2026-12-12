@@ -923,6 +923,23 @@ class TimeCopilot:
                     """Try different methods to display plot,
                     prioritizing terminal viewers."""
 
+                    # Priority 0: a notebook (Jupyter, Colab) shows the image
+                    # in the output of the cell
+                    try:
+                        from IPython import get_ipython
+
+                        shell = get_ipython()
+                        if shell is not None and "IPKernelApp" in shell.config:
+                            from IPython.display import Image, display
+
+                            display(Image(filename=plot_file))
+                            return (
+                                f"Plot saved as '{plot_file}' and displayed in "
+                                "the notebook"
+                            )
+                    except ImportError:
+                        pass
+
                     # Priority 1: Try terminal image viewers first (for tmux/terminal)
                     terminal_viewers = [
                         ("imgcat", [plot_file]),  # iTerm2
@@ -972,15 +989,18 @@ class TimeCopilot:
                     try:
                         import webbrowser
 
-                        webbrowser.open(f"file://{os.path.abspath(plot_file)}")
-                        return f"Plot saved as '{plot_file}' and opened in web browser"
+                        # webbrowser.open returns False when no browser runs
+                        if webbrowser.open(f"file://{os.path.abspath(plot_file)}"):
+                            return (
+                                f"Plot saved as '{plot_file}' and opened in web browser"
+                            )
                     except Exception:
                         pass
 
                     # If nothing worked, just return the file location
                     return (
                         f"Plot saved as '{plot_file}'. "
-                        "To view: 'open {plot_file}' (macOS) or install "
+                        f"To view: 'open {plot_file}' (macOS) or install "
                         "imgcat/catimg for terminal viewing"
                     )
 

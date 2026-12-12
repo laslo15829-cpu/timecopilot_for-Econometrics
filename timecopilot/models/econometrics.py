@@ -51,6 +51,22 @@ def schwert_lags(n: int) -> int:
     return max(1, min(int(12 * (n / 100) ** 0.25), n // 5))
 
 
+def var_max_lags(n: int, k: int) -> int:
+    """Schwert's maximum lag for a VAR of k series over n periods, capped at
+    the largest order statsmodels can estimate, (n - k - 1) // (k + 1) (the
+    cap statsmodels' VAR.select_order applies to its own default)."""
+    return max(1, min(schwert_lags(n), (n - k - 1) // (k + 1)))
+
+
+def _residuals(res) -> np.ndarray:
+    """The residuals of a statsmodels result without the first
+    `loglikelihood_burn` ones: a state-space model (SARIMAX, unobserved
+    components, VARMA, dynamic factor) starts from a diffuse state, and its
+    first residuals are the levels of the series, not forecast errors."""
+    resid = np.asarray(res.resid, dtype=float)
+    return resid[getattr(res, "loglikelihood_burn", 0) :]
+
+
 def _param_names(res) -> list[str]:
     """Names of the estimated parameters of a statsmodels result."""
     names = getattr(res.model, "param_names", None) or res.model.exog_names
@@ -141,7 +157,7 @@ class EconometricForecaster(Forecaster):
             model = self.fixed_specification(y, freq, X)
         res = model._fit(y, X)
         names = _param_names(res)
-        resid = np.asarray(res.resid)
+        resid = _residuals(res)
         self.fits_[uid] = EconometricFit(
             specification=model.specification,
             params=dict(zip(names, map(float, res.params), strict=True)),
@@ -478,7 +494,7 @@ def _var_lags(Y: pd.DataFrame, X: pd.DataFrame | None) -> int:
     """VAR lag order chosen by AIC up to Schwert's maximum lag (at least 1)."""
     from statsmodels.tsa.api import VAR as _VAR
 
-    order = _VAR(Y, exog=X).select_order(maxlags=schwert_lags(len(Y)))
+    order = _VAR(Y, exog=X).select_order(maxlags=var_max_lags(len(Y), Y.shape[1]))
     return max(int(order.aic), 1)
 
 
@@ -549,14 +565,36 @@ class VECM(MultivariateForecaster):
         from statsmodels.tsa.vector_ar.vecm import select_coint_rank
 
         names = list(Y.columns)
+        k = len(names)
         params, se, pv = {}, {}, {}
-        blocks = [("alpha", res.alpha, res.stderr_alpha, res.pvalues_alpha)]
+        # statsmodels' own names (VECMResults.summary): "ec1" for the loading
+        # on the first cointegrating relation, "L1.realcons" for the first lag
+        # of the difference of realcons (gamma columns: lag by lag, then the
+        # series in order)
+        blocks = [
+            (
+                [f"ec{j + 1}" for j in range(res.alpha.shape[1])],
+                res.alpha,
+                res.stderr_alpha,
+                res.pvalues_alpha,
+            )
+        ]
         if self.specification["k_ar_diff"]:
-            blocks.append(("gamma", res.gamma, res.stderr_gamma, res.pvalues_gamma))
-        for label, value, err, p in blocks:
+            blocks.append(
+                (
+                    [
+                        f"L{j // k + 1}.{names[j % k]}"
+                        for j in range(res.gamma.shape[1])
+                    ],
+                    res.gamma,
+                    res.stderr_gamma,
+                    res.pvalues_gamma,
+                )
+            )
+        for labels, value, err, p in blocks:
             for i, eq in enumerate(names):
-                for j in range(value.shape[1]):
-                    key = f"{eq}: {label}[{j}]"
+                for j, label in enumerate(labels):
+                    key = f"{eq}: {label}"
                     params[key], se[key], pv[key] = (
                         float(value[i, j]),
                         float(err[i, j]),
@@ -596,7 +634,7 @@ class _StateSpaceMultivariate(MultivariateForecaster):
         from statsmodels.stats.diagnostic import acorr_ljungbox
 
         names = list(res.model.param_names)
-        resid = np.asarray(res.resid)
+        resid = _residuals(res)
         lags = [schwert_lags(len(Y))]
         white = min(
             float(acorr_ljungbox(resid[:, j], lags=lags)["lb_pvalue"].iloc[0])

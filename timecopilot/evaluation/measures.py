@@ -305,13 +305,13 @@ def granger_pvalue(y, x) -> tuple[float, int, bool]:
     from arch.unitroot import ADF
     from statsmodels.tsa.api import VAR
 
-    from ..models.econometrics import schwert_lags
+    from ..models.econometrics import var_max_lags
 
     data = np.column_stack([np.asarray(y, float), np.asarray(x, float)])
     diff = any(ADF(data[:, k]).pvalue > SIGNIFICANCE for k in range(2))
     if diff:
         data = np.diff(data, axis=0)
-    res = VAR(data).fit(maxlags=schwert_lags(len(data)), ic="aic")
+    res = VAR(data).fit(maxlags=var_max_lags(len(data), 2), ic="aic")
     lags = max(res.k_ar, 1)
     if res.k_ar == 0:
         res = VAR(data).fit(1)
@@ -346,13 +346,13 @@ def toda_yamamoto_pvalue(y, x) -> tuple[float, int, int]:
     import statsmodels.api as sm
     from statsmodels.tsa.api import VAR
 
-    from ..models.econometrics import schwert_lags
+    from ..models.econometrics import var_max_lags
 
     y = np.asarray(y, float)
     x = np.asarray(x, float)
     d_max = max(integration_order(y), integration_order(x))
     levels = np.column_stack([y, x])
-    p = max(VAR(levels).fit(maxlags=schwert_lags(len(y)), ic="aic").k_ar, 1)
+    p = max(VAR(levels).fit(maxlags=var_max_lags(len(y), 2), ic="aic").k_ar, 1)
     k = p + d_max
     frame = pd.DataFrame({"y": y, "x": x})
     lags = pd.concat(

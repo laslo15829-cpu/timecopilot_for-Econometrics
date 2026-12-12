@@ -113,7 +113,7 @@ def test_compare_keeps_the_last_window_out_of_the_choice():
     assert f"{mean.N_WINDOWS - 1} rolling window(s)" in note
     assert "Diebold-Mariano" in note and "Model Confidence Set" in note
     assert "adf p=" in note and "kpss p=" in note
-    assert "ljungbox (lag 16) p=" in note  # 84 history points / 5
+    assert "ljungbox (lag 16, differences of order 1) p=" in note  # 84 points / 5
 
 
 def test_scaled_errors_average_to_the_mase():

@@ -1,0 +1,96 @@
+"""Fixes found by the Colab run of PR 11 (US macro data, Gemini)."""
+
+import numpy as np
+import pandas as pd
+import pytest
+import statsmodels.api as sm
+from statsmodels.stats.diagnostic import acorr_ljungbox
+from statsmodels.tsa.statespace.sarimax import SARIMAX as SMSARIMAX
+from statsmodels.tsa.vector_ar.vecm import VECM as SMVECM
+
+from timecopilot.evaluation import mean, measures
+from timecopilot.models.econometrics import (
+    VAR,
+    VECM,
+    _residuals,
+    _var_lags,
+    var_max_lags,
+)
+from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
+
+
+def _panel() -> pd.DataFrame:
+    m = sm.datasets.macrodata.load_pandas().data
+    ds = pd.period_range("1959Q1", periods=len(m), freq="Q").to_timestamp()
+    return pd.concat(
+        [
+            pd.DataFrame({"unique_id": c, "ds": ds, "y": np.log(m[c])})
+            for c in ("realgdp", "realcons", "realinv")
+        ],
+        ignore_index=True,
+    )
+
+
+def test_state_space_residuals_drop_the_diffuse_start():
+    y = _panel().query("unique_id == 'realcons'")["y"].to_numpy()
+    res = SMSARIMAX(y, order=(1, 1, 1)).fit(disp=False)
+    raw = np.asarray(res.resid)
+    assert res.loglikelihood_burn >= 1
+    assert raw[0] == pytest.approx(y[0])  # a level, not a forecast error
+    resid = _residuals(res)
+    assert len(resid) == len(y) - res.loglikelihood_burn
+    np.testing.assert_allclose(resid, raw[res.loglikelihood_burn :])
+
+
+def test_vecm_terms_carry_the_statsmodels_names():
+    model = VECM()
+    table = model.estimate(_panel(), 1, "QS-OCT")
+    spec = next(iter(model.fits_.values())).specification
+    wide = _panel().pivot(index="ds", columns="unique_id", values="y")
+    ref = SMVECM(wide, deterministic="co", **spec).fit()
+    names = list(wide.columns)
+    coef = table.set_index("term")["estimate"]
+    for i, eq in enumerate(names):
+        for j in range(ref.alpha.shape[1]):
+            assert coef[f"{eq}: ec{j + 1}"] == pytest.approx(ref.alpha[i, j])
+        for j in range(ref.gamma.shape[1]):
+            term = f"{eq}: L{j // len(names) + 1}.{names[j % len(names)]}"
+            assert coef[term] == pytest.approx(ref.gamma[i, j])
+    assert not table["term"].str.contains(r"alpha\[|gamma\[").any()
+
+
+def test_var_lag_search_stays_estimable_on_a_short_history():
+    wide = _panel().pivot(index="ds", columns="unique_id", values="y").iloc[:11]
+    assert var_max_lags(11, 3) == 1  # (11 - 3 - 1) // 4
+    assert _var_lags(wide, None) == 1
+    p, lags, _ = measures.granger_pvalue(wide.iloc[:, 0], wide.iloc[:, 1])
+    assert 0 <= p <= 1 and lags >= 1
+
+
+def test_var_anomalies_of_three_series_run():
+    # Colab cell 7: the first fit of the anomaly windows holds 11 quarters
+    ds = ExperimentDatasetParser._finalize_params(
+        DatasetParams(freq="QS", h=4, seasonality=4), _panel(), "mean", None, None
+    )
+    out = mean._out_of_sample_anomalies(ds, VAR(), 95)
+    assert out["unique_id"].nunique() == 3 and "VAR-hi-95" in out.columns
+
+
+def test_input_ljung_box_runs_on_the_differences_of_a_unit_root():
+    rng = np.random.default_rng(0)
+    walk, noise = np.cumsum(rng.normal(size=300)), rng.normal(size=300)
+    ds = pd.date_range("2000-01-01", periods=300, freq="MS")
+    train = pd.concat(
+        [
+            pd.DataFrame({"unique_id": "walk", "ds": ds, "y": walk}),
+            pd.DataFrame({"unique_id": "noise", "ds": ds, "y": noise}),
+        ]
+    )
+    note = mean.diagnostics(train, 12)
+    walk_line = next(ln for ln in note.splitlines() if ln.startswith("walk:"))
+    noise_line = next(ln for ln in note.splitlines() if ln.startswith("noise:"))
+    assert "differences of order 1" in walk_line
+    assert "differences" not in noise_line
+    lags = int(walk_line.split("ljungbox (lag ")[1].split(",")[0])
+    expected = acorr_ljungbox(np.diff(walk), lags=[lags])["lb_pvalue"].iloc[0]
+    assert f"p={expected:.3g}" in walk_line

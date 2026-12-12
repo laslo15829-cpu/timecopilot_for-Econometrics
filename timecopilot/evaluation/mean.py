@@ -16,6 +16,7 @@ from .measures import (
     dm_summary,
     granger_pairs,
     granger_summary,
+    integration_order,
     mcs_summary,
 )
 
@@ -72,15 +73,20 @@ def diagnostics(train: pd.DataFrame, seasonality: int) -> str:
 
     lines = [
         "Null hypotheses: adf unit root; kpss stationarity; "
-        "ljungbox no autocorrelation up to the lag shown."
+        "ljungbox no autocorrelation up to the lag shown (on the differences "
+        "when the ADF test does not reject a unit root: in levels, a trending "
+        "series always rejects it)."
     ]
     for uid, s in train.groupby("unique_id", sort=False):
         y = s["y"].to_numpy(dtype=float)
-        lags = ljung_box_lags(seasonality, len(y))
-        lb = float(acorr_ljungbox(y, lags=[lags])["lb_pvalue"].iloc[0])
+        d = integration_order(y)
+        z = np.diff(y, n=d) if d else y
+        lags = ljung_box_lags(seasonality, len(z))
+        lb = float(acorr_ljungbox(z, lags=[lags])["lb_pvalue"].iloc[0])
+        on = f", differences of order {d}" if d else ""
         lines.append(
             f"{uid}: adf p={ADF(y).pvalue:.3g}, kpss p={KPSS(y).pvalue:.3g}, "
-            f"ljungbox (lag {lags}) p={lb:.3g}"
+            f"ljungbox (lag {lags}{on}) p={lb:.3g}"
         )
     return "\n".join(lines)
 

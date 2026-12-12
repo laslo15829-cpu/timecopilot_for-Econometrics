@@ -779,7 +779,7 @@ class TimeCopilot:
         - plot_tool(plot_type="forecast"): Shows forecast vs actual values
         - plot_tool(plot_type="series"): Shows the raw time series data  
         - plot_tool(plot_type="anomalies"): Shows detected anomalies highlighted
-        - plot_tool(plot_type="both"): Shows both forecasts and anomalies in subplots
+        - plot_tool(plot_type="both"): Forecast with the anomalies marked
         - plot_tool(plot_type="raw"): Alternative to "series" for raw data
 
         The plot tool automatically handles different environments (tmux, terminal, 
@@ -1002,8 +1002,9 @@ class TimeCopilot:
                             plt.show()
                         return "Anomaly plot generated and displayed."
 
-                elif plot_type == "forecast" and hasattr(self, "fcst_df"):
-                    # Plot forecast results
+                elif plot_type in ("forecast", "both") and hasattr(self, "fcst_df"):
+                    # Forecast of the target, with the anomalies marked when the
+                    # anomaly step ran (the target's own plot draws both)
                     if models is None:
                         # Use all available models in forecast
                         model_cols = [
@@ -1038,62 +1039,6 @@ class TimeCopilot:
                         return (
                             f"Forecast plot generated and displayed for models: "
                             f"{', '.join(models)}."
-                        )
-
-                elif plot_type == "both":
-                    # Plot both forecasts and anomalies if available
-                    if hasattr(self, "fcst_df") and hasattr(self, "anomalies_df"):
-                        # Create subplots for both
-                        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))
-
-                        # Plot forecasts
-                        if models is None:
-                            model_cols = [
-                                col
-                                for col in self.fcst_df.columns
-                                if col not in ["unique_id", "ds"] and "-" not in col
-                            ]
-                            models = model_cols
-
-                        # Plot forecasts in first subplot
-                        Forecaster.plot(
-                            df=ctx.deps.df,
-                            forecasts_df=self.fcst_df,
-                            models=models,
-                            engine="matplotlib",
-                            max_ids=3,
-                            ax=ax1,
-                        )
-                        ax1.set_title("Forecasts")
-
-                        # Plot anomalies in second subplot
-                        Forecaster.plot(
-                            df=ctx.deps.df,
-                            forecasts_df=self.anomalies_df,
-                            plot_anomalies=True,
-                            engine="matplotlib",
-                            max_ids=3,
-                            ax=ax2,
-                        )
-                        ax2.set_title("Anomaly Detection")
-
-                        plt.tight_layout()
-
-                        if save_and_display:
-                            plot_file = "timecopilot_combined.png"
-                            fig.savefig(plot_file, dpi=300, bbox_inches="tight")
-                            plt.close(fig)
-                            return try_display_plot(plot_file)
-                        else:
-                            plt.show()
-                            return (
-                                "Combined forecast and anomaly plots "
-                                "generated and displayed."
-                            )
-                    else:
-                        return (
-                            "Error: Need both forecast and anomaly data "
-                            "for 'both' plot type."
                         )
 
                 else:

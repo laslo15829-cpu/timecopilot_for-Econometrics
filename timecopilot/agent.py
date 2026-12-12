@@ -494,9 +494,31 @@ def _unsupported_numbers(text: str, sources: str) -> list[str]:
 
 
 def _drop_sentences(text: str, bad: list[str]) -> str:
-    """Last resort: remove the sentences that hold an unsupported number."""
-    keep = [s for s in re.split(r"(?<=\.)\s+", text) if not any(b in s for b in bad)]
-    return " ".join(keep)
+    """Last resort: remove the sentences that hold an unsupported number, line
+    by line, so that the layout of the rest (headings, lists) is kept."""
+    lines = []
+    for line in text.split("\n"):
+        sentences = re.split(r"(?<=\.)[ \t]+", line)
+        keep = [s for s in sentences if not any(b in s for b in bad)]
+        if keep or not line.strip():
+            lines.append(" ".join(keep))
+    return "\n".join(lines)
+
+
+def _count_dropped(text: str, bad: list[str]) -> int:
+    """Number of sentences `_drop_sentences` removes."""
+    return sum(
+        any(b in s for b in bad)
+        for line in text.split("\n")
+        for s in re.split(r"(?<=\.)[ \t]+", line)
+    )
+
+
+DROPPED_NOTE = (
+    "\n\n({n} sentence(s) removed: they quoted numbers that the tools did not return.)"
+)
+"""Added to an answer of the question agent that lost sentences, so that a
+gap in it (a missing list item) is explained."""
 
 
 def _is_source(part, series_text: str) -> bool:
@@ -1092,7 +1114,10 @@ class TimeCopilot:
             # No retry here (pydantic-ai does not count the retries of a text
             # answer): the sentences with an unsupported number are removed.
             bad = _unsupported_numbers(answer, _sources(ctx))
-            return _drop_sentences(answer, bad) if bad else answer
+            if not bad:
+                return answer
+            note = DROPPED_NOTE.format(n=_count_dropped(answer, bad))
+            return _drop_sentences(answer, bad) + note
 
         @self.forecasting_agent.system_prompt
         async def add_time_series(

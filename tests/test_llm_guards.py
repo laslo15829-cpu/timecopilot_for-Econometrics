@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from utilsforecast.data import generate_series
 
-from timecopilot.agent import TimeCopilot
+from timecopilot.agent import DROPPED_NOTE, TimeCopilot
 from timecopilot.models.stats import SeasonalNaive
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -63,6 +63,11 @@ def test_unsupported_numbers():
     assert _unsupported_numbers("EWMA baseline 0.8250.", sources) == ["0.8250"]
     cleaned = _drop_sentences("Kept 250. Invented 0.8250. Kept too.", ["0.8250"])
     assert cleaned == "Kept 250. Kept too."
+    # the layout is kept: a list item with an invented number goes, not the lines
+    text = "### 1. Backtest\n* Count: 4\n\n### 2. Rate\n* Rate: 9.9%\n### 3. End"
+    assert _drop_sentences(text, ["9.9"]) == (
+        "### 1. Backtest\n* Count: 4\n\n### 2. Rate\n### 3. End"
+    )
 
 
 def test_invented_number_triggers_a_retry():
@@ -126,7 +131,7 @@ def test_query_answer_with_an_invented_number_is_fixed():
     tc = _variance_run()
     answer, seen = _ask(tc, ["GARCH is best. EWMA has a QLIKE of 0.8250."])
     assert seen["calls"] == 1  # the sentence is dropped, no retry
-    assert answer == "GARCH is best."
+    assert answer == "GARCH is best." + DROPPED_NOTE.format(n=1)
 
 
 # --- Sources of the number guard ---------------------------------------------
@@ -168,7 +173,7 @@ def test_query_answer_with_a_number_of_the_raw_series_is_fixed():
     tc = _variance_run()
     value = f"{tc.dataset.df['y'].iloc[10]:.6f}"
     answer, _ = _ask(tc, [f"GARCH is best. Its persistence is {value}."])
-    assert answer == "GARCH is best."
+    assert answer == "GARCH is best." + DROPPED_NOTE.format(n=1)
 
 
 def test_target_note_opens_the_report(monkeypatch):

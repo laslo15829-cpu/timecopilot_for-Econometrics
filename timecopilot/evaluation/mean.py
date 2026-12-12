@@ -553,3 +553,8 @@ def input_tests(df: pd.DataFrame, cols: list[str]) -> list[str]:
             f"{ranks['max_eigenvalue']}."
         )
     return lines
+
+
+def mislabelled(text: str, fcst_df) -> list[str]:
+    """No label check for the mean: its forecast holds one quantity."""
+    return []

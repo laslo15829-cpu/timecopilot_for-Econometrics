@@ -152,7 +152,7 @@ def test_mislabelled_quantity_is_dropped_from_the_query_answer():
 def test_label_check_reads_the_forecast_columns():
     import pandas as pd
 
-    from timecopilot.agent import _mislabelled_sentences
+    from timecopilot.evaluation.variance import mislabelled
 
     fcst = pd.DataFrame(
         {
@@ -170,11 +170,13 @@ def test_label_check_reads_the_forecast_columns():
         "The 99% VaR is 2.55 and the ES 3.28. The VaR is 3.28. "
         "TARCH has a QLIKE of 0.7341."
     )
-    assert _mislabelled_sentences(text, fcst, "variance") == [
+    assert mislabelled(text, fcst) == [
         "The volatility ranges from 0.984 to 1.060.",
         "The VaR is 3.28.",
     ]
-    assert _mislabelled_sentences(text, fcst, "mean") == []
+    from timecopilot.evaluation import mean
+
+    assert mean.mislabelled(text, fcst) == []
 
 
 # --- Sources of the number guard ---------------------------------------------

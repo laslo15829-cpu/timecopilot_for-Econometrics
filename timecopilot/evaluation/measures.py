@@ -220,6 +220,12 @@ def describe_fits(fits_by_id: dict) -> str:
             )
         else:
             tail = "persistence: n/a (no simple formula for this model)"
+        bound = getattr(fit, "at_bound", ())
+        if bound:
+            tail += (
+                f"; at a bound of its space: {', '.join(bound)} (its standard "
+                "error and p-value are not valid there)"
+            )
         lines.append(f"{uid}: {values}; {tail}")
     return "Fitted parameters:\n" + "\n".join(lines)
 

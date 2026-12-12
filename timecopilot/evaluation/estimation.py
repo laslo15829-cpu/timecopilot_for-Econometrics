@@ -101,6 +101,8 @@ def estimate_models(
             residuals[(model.alias, uid)] = res
             table = pd.concat([table, diagnostic_rows(uid, res)], ignore_index=True)
         tables.append(table.assign(model=model.alias))
+        if model.assumption:
+            notes.append(model.assumption)
     if none:
         notes.append(
             "No inference: "

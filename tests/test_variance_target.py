@@ -117,3 +117,15 @@ def test_async_analyze_and_forecast_with_variance_target():
     assert tc.dataset.target == "variance"
     assert result.eval_df["metric"].tolist() == ["qlike"]
     assert "Forecast target: VARIANCE" in calls["prompt"]
+
+
+def test_var_backtest_level_is_the_forecast_level_whatever_the_llm_asks():
+    """The LLM's level argument does not change the backtest: it checks the
+    VaR given in the forecast (1 - ALPHA)."""
+    from types import SimpleNamespace
+
+    from timecopilot.evaluation import variance
+
+    dataset = SimpleNamespace(df=_returns())
+    _, text = variance.detect(dataset, EWMA(), 95)
+    assert text.startswith(f"VaR {100 * (1 - variance.ALPHA):.0f}% backtest of EWMA")

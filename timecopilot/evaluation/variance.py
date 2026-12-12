@@ -357,11 +357,14 @@ def var_backtest(
 
 
 def detect(dataset, model, level: int) -> tuple[pd.DataFrame | None, str]:
-    """VaR backtest of the model at `level` over the backtest period."""
+    """VaR backtest of the model over the backtest period, at the level of
+    the VaR it forecasts (1 - ALPHA): the `level` asked by the caller (the
+    LLM's tool argument) is not used, so that the backtest always checks the
+    VaR given in the forecast, whatever the LLM passes."""
     n_sel, n_bt = _periods(dataset.df)
     if n_bt < 50:
         return None, "Series too short for a VaR backtest (need 300 days)."
-    alpha = 1 - level / 100
+    alpha = ALPHA
     bt = var_backtest(
         dataset.df, model, n_bt, alpha, getattr(dataset, "deadline", None)
     )

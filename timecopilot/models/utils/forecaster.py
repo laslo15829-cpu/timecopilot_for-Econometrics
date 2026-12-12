@@ -13,6 +13,8 @@ from foundationforecast.core.forecaster import (
     maybe_infer_freq,
 )
 
+from .design import Design
+
 __all__ = [
     "Forecaster",
     "INFERENCE_COLUMNS",
@@ -106,6 +108,18 @@ class Forecaster(_Forecaster):
     settings (the checkpoint of a foundation model) overrides that method
     instead."""
 
+    panel: ClassVar[bool] = False
+    """True for the models that estimate all the series stacked, each
+    unique_id being a unit (panel estimators)."""
+
+    forecasts: ClassVar[bool] = True
+    """False for the estimators that do not forecast (panels, IV, DML): they
+    only run in `estimate`, and the forecast comparison leaves them out."""
+
+    needs_design: ClassVar[bool] = False
+    """True for the causal estimators, which need `design` (the treatment, the
+    instruments, the cluster) in `estimate`."""
+
     multivariate: ClassVar[bool] = False
     """True for the models that forecast the series of a panel jointly (VAR,
     VECM...): they need at least two series observed on the same dates, and
@@ -122,7 +136,11 @@ class Forecaster(_Forecaster):
         return getattr(self, "residuals_", {})
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame | None:
         """Estimation on the whole sample, without forecast evaluation: one
         row per series and term, with the columns of `INFERENCE_COLUMNS`.
@@ -130,7 +148,9 @@ class Forecaster(_Forecaster):
         use as contemporaneous regressors. `h` is only used by the models that
         tune themselves on forecasts of h steps (the Auto ML models). None for
         the models that give neither inference nor an importance measure
-        (foundation models, models without standard errors)."""
+        (foundation models, models without standard errors). `design` names
+        the roles of the columns (treatment, instruments, cluster) for the
+        causal estimators (tagged `needs_design`); the others ignore it."""
         return None
 
     def inference_text(self) -> str:
@@ -270,7 +290,11 @@ class VolatilityForecaster(Forecaster):
         return {uid: fit.params for uid, fit in self.fits_.items()}
 
     def estimate(
-        self, df: pd.DataFrame, h: int, freq: str | None = None
+        self,
+        df: pd.DataFrame,
+        h: int,
+        freq: str | None = None,
+        design: Design | None = None,
     ) -> pd.DataFrame | None:
         """The parameters estimated on all the returns of each series, with
         their standard errors and p-values, and the persistence (None when the

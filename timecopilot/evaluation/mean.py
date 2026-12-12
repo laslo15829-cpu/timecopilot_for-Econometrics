@@ -10,6 +10,7 @@ from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
 from ..forecaster import TimeCopilotForecaster
+from ..models.utils.design import Design
 from . import estimation
 from .measures import (
     check_no_nan,
@@ -144,18 +145,25 @@ def joint(dataset) -> bool:
 
 def usable(dataset, models) -> tuple[list, str]:
     """The models that can run on the dataset, and a note on those left out
-    (the multivariate models without a joint panel)."""
-    if joint(dataset):
-        return list(models), ""
-    out = [m.alias for m in models if m.multivariate]
-    kept = [m for m in models if not m.multivariate]
-    note = (
-        f"Left out: {', '.join(out)} (multivariate models need at least two "
-        "series observed on the same dates)."
-        if out
-        else ""
-    )
-    return kept, note
+    (the estimators that do not forecast; the multivariate models without a
+    joint panel)."""
+    notes = []
+    estimators = [m.alias for m in models if not m.forecasts]
+    if estimators:
+        notes.append(
+            f"Left out: {', '.join(estimators)} (estimators that do not "
+            "forecast: see TimeCopilot.estimate)."
+        )
+    kept = [m for m in models if m.forecasts]
+    if not joint(dataset):
+        out = [m.alias for m in kept if m.multivariate]
+        kept = [m for m in kept if not m.multivariate]
+        if out:
+            notes.append(
+                f"Left out: {', '.join(out)} (multivariate models need at least "
+                "two series observed on the same dates)."
+            )
+    return kept, " ".join(notes)
 
 
 def _joint_cross_validation(dataset, models, df, kwargs) -> pd.DataFrame:
@@ -489,13 +497,15 @@ def plot(df, fcst_df, models, anomalies_df=None):
     )
 
 
-def estimate(df: pd.DataFrame, h: int, freq: str, models) -> tuple:
+def estimate(
+    df: pd.DataFrame, h: int, freq: str, models, design: Design | None = None
+) -> tuple:
     """Estimation of the mean on all the data (no forecast evaluation): the
     exogenous columns of `df` enter the models tagged `exogenous` as
     contemporaneous regressors (no lag by h: nothing is forecast). The
     multivariate models estimate the series jointly when there are at least
     two on the same dates. Returns the table and the notes (estimation)."""
-    table, notes, residuals = estimation.estimate_models(df, h, freq, models)
+    table, notes, residuals = estimation.estimate_models(df, h, freq, models, design)
     cols = [c for c in df.columns if c not in ("unique_id", "ds", "y")]
     if cols:
         notes.append(

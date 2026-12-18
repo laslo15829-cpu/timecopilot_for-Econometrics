@@ -1,249 +1,127 @@
 # Quickstart
 
-TimeCopilot can pull a public time series dataset directly from the web and forecast it in one command.  No local files, no Python script, just run it with [uvx](https://docs.astral.sh/uv/):
+!!! info "Compute time"
+    Each example below runs in seconds to a few minutes on a 4-core CPU, plus the latency of the LLM calls. The variance analysis is the longest: 8 to 12 minutes on Google Colab for about 20 years of daily returns. See [Compute time](../guide/compute-time.md).
 
-```bash
-# Baseline run (uses default model: openai:gpt-4o-mini)
-uvx timecopilot forecast https://otexts.com/fpppy/data/AirPassengers.csv
-```
+## The input data
 
-Want to try a different LL​M?
+Every call takes a pandas `DataFrame` (or the path or URL of a CSV or Parquet file) in long format:
 
-```bash
-uvx timecopilot forecast https://otexts.com/fpppy/data/AirPassengers.csv \
-  --llm openai:gpt-4o
-```
+| Column | Content |
+|---|---|
+| `unique_id` | name of the series (one value for one series) |
+| `ds` | date |
+| `y` | value: a level for the mean target, a return for the variance target |
+| any other column | an exogenous regressor (see [Exogenous regressors](../guide/exogenous.md)) |
 
-Have a specific question?
-
-```bash
-uvx timecopilot forecast https://otexts.com/fpppy/data/AirPassengers.csv \
-  --llm openai:gpt-4o \
-  --query "How many air passengers are expected in total in the next 12 months?"
-```
-
----
-
-## Installation and Setup
-
-TimeCopilot is available on PyPI as [`timecopilot`](https://pypi.org/project/timecopilot/) for Python development. Installation and setup is a simple three-step process:
-
-1. Install TimeCopilot by running:
-  ```bash
-  pip install timecopilot
-  ```
-  or 
-  ```bash
-  uv add timecopilot
-  ```
-2. Generate an OpenAI API Key:
-    1. Create an [openai](https://auth.openai.com/log-in) account.
-    2. Visit the [API key](https://platform.openai.com/api-keys) page.
-    3. Generate a new secret key.  
-    Make sure to copy it, as you’ll need it in the next step. 
-
-3. Export your OpenAI API key as an environment variable by running:
-
-   On Linux:
-    ```
-    export OPENAI_API_KEY="your-new-secret-key"
-    ```
-   On Windows (PowerShell):
-    ```
-    setx OPENAI_API_KEY "your-new-secret-key"
-    ```
-   Remember to restart session after doing so in order to preserve the changes in the environment variables (Windows).
-   You can also do this through python:
-
-   ```
-   import openai
-   os.environ["OPENAI_API_KEY"] = "your-new-secret-key"
-   ```
-   
-and that's it!
-
-!!! Important
-    - TimeCopilot requires Python 3.10+. Additionally, it currently does not support macOS running on Intel processors (x86_64). If you’re using this setup, you may encounter installation issues with some dependencies like PyTorch. If you need support for this architecture, please create a new issue.
-    - If on Windows, Python 3.10 is recommended due to some of the packages' current architecture. 
-
-
----
-
-## Hello World Example
-Here is an example to test TimeCopilot:
+## 1. Forecast the level of a series
 
 ```python
-# Import libraries
 import pandas as pd
 from timecopilot import TimeCopilot
 
-# Load the dataset
-# The DataFrame must include at least the following columns:
-# - unique_id: Unique identifier for each time series (string)
-# - ds: Date column (datetime format)
-# - y: Target variable for forecasting (float format)
-# The pandas frequency will be inferred from the ds column, if not provided.
-# If the seasonality is not provided, it will be inferred based on the frequency. 
-# If the horizon is not set, it will default to 2 times the inferred seasonality.
-df = pd.read_csv("https://timecopilot.s3.amazonaws.com/public/data/air_passengers.csv")
-
-# Initialize the forecasting agent
-# You can use any LLM by specifying the model parameter
-tc = TimeCopilot(
-    llm="openai:gpt-4o",
-    retries=3,
+df = pd.read_csv(
+    "https://timecopilot.s3.amazonaws.com/public/data/air_passengers.csv",
+    parse_dates=["ds"],
 )
+tc = TimeCopilot(llm="openai:gpt-4o-mini")
+result = tc.analyze(df, freq="MS", h=12)
 
-# Generate forecast
-# You can optionally specify the following parameters:
-# - freq: The frequency of your data (e.g., 'D' for daily, 'M' for monthly)
-# - h: The forecast horizon, which is the number of periods to predict
-# - seasonality: The seasonal period of your data, which can be inferred if not provided
-result = tc.forecast(df=df, freq="MS")
-
-# The output contains:
-# - tsfeatures_results: List of calculated time series features
-# - tsfeatures_analysis: Natural language analysis of the features
-# - selected_model: The best performing model chosen
-# - model_details: Technical details about the selected model
-# - cross_validation_results: Performance comparison of different models
-# - model_comparison: Analysis of why certain models performed better/worse
-# - is_better_than_seasonal_naive: Boolean indicating if model beats baseline
-# - reason_for_selection: Explanation for model choice
-# - forecast: List of future predictions with dates
-# - forecast_analysis: Interpretation of the forecast results
-# - user_query_response: Response to the user prompt, if any
-print(result.output)
-
-# You can also access the forecast results in the same shape of the
-# provided input dataframe.  
-print(result.fcst_df)
-
-"""
-        unique_id         ds       Theta
-0   AirPassengers 1961-01-01  440.969208
-1   AirPassengers 1961-02-01  429.249237
-2   AirPassengers 1961-03-01  490.693176
-...
-21  AirPassengers 1962-10-01  472.164032
-22  AirPassengers 1962-11-01  411.458160
-23  AirPassengers 1962-12-01  462.795227
-"""
+print(result.output.selected_model)  # the model with the lowest MASE
+print(result.eval_df)                # MASE of every compared model
+print(result.fcst_df)                # its forecast, with intervals
+print(result.report)                 # the markdown report
+result.plot()                        # series, forecast and anomalies
 ```
-<details> <summary>Click to expand the full forecast output</summary>
+
+What happens (see [Mean target](../guide/mean.md)):
+
+- The 19 models that are always compared on one series (statistical, Prophet, MSTL, the Box-Cox variants, SARIMAX, ARDL and the unobserved components model) and the SeasonalNaive baseline are evaluated by rolling cross-validation; the LLM may add optional models (machine learning, neural, foundation).
+- The code computes the MASE, the Diebold-Mariano tests, the Model Confidence Set and the bias and Mincer-Zarnowitz tests of the forecast errors, and checks that the LLM selects the lowest MASE.
+- `result.report` lists the data tests, the preprocessing, the comparison, the estimated model (coefficients, standard errors, residual tests), the forecast and the anomalies.
+
+## 2. Forecast the variance of returns
 
 ```python
-"""
-tsfeatures_results=['hurst: 1.04', 'unitroot_pp: -6.57', 'unitroot_kpss: 2.74', 
-'nperiods: 1,seasonal_period: 12', 'trend: 1.00', 'entropy: 0.43', 'x_acf1: 0.95', 
-'seasonal_strength: 0.98'] tsfeatures_analysis="The time series presents a strong seasonality 
-with a seasonal period of 12 months, indicated by a strong seasonal strength of 0.98. The 
-high trend component suggests an upward motion over the periods. The KPSS statistic indicates 
-non-stationarity as it's greater than the typical threshold of 0.5, confirming the presence 
-of a trend. The Auto-ARIMA model indicated adjustments for non-stationarity through 
-differencing. The strong correlation captured by high ACF values further supports the need 
-for integrated models due to persistence and gradual changes over time." 
-selected_model='AutoARIMA' model_details='The AutoARIMA model automatically selects the 
-differencing order, order of the autoregressive (AR) terms, and the moving average (MA) 
-terms based on the data. It is particularly suitable for series with trend and seasonality, 
-and performs well in scenarios where automatic model selection for differencing is required 
-to obtain stationary data. It uses AIC for model selection among a candidate pool, ensuring 
-a balanced complexity and goodness of fit.' cross_validation_results=['ADIDA: 3.12', 
-'AutoARIMA: 1.82', 'AutoETS: 4.03', 'Theta: 3.50', 'SeasonalNaive: 4.03'] 
-model_comparison='AutoARIMA performed best with a cross-validation score of 1.82, indicating 
-its effectiveness in capturing the underlying trend and seasonal patterns successfully as it 
-adjusts for trend and seasonality through differencing and parameter tuning. The seasonal 
-naive model did not compete well perhaps due to the deeper complex trends in the data beyond 
-mere seasonal repetition. Both AutoETS and Theta lacked the comparable accuracy, potentially 
-due to inadequate adjustment for non-stationary trend components.' 
-is_better_than_seasonal_naive=True reason_for_selection="AutoARIMA was chosen due to its 
-lowest cross-validation score, demonstrating superior accuracy compared to other models by 
-effectively handling both trend and seasonal components in a non-stationary series, which 
-aligns well with the data's characteristics." forecast=['1961-01-01: 476.33', '1961-02-01: 
-504.00', '1961-03-01: 512.06', '1961-04-01: 507.34', '1961-05-01: 498.92', '1961-06-01: 
-493.23', '1961-07-01: 492.49', '1961-08-01: 495.79', '1961-09-01: 500.90', '1961-10-01: 
-505.86', '1961-11-01: 509.70', '1961-12-01: 512.38', '1962-01-01: 514.38', '1962-02-01: 
-516.24', '1962-03-01: 518.31', '1962-04-01: 520.68', '1962-05-01: 523.28', '1962-06-01: 
-525.97', '1962-07-01: 528.63', '1962-08-01: 531.22', '1962-09-01: 533.74', '1962-10-01: 
-536.23', '1962-11-01: 538.71', '1962-12-01: 541.21'] forecast_analysis="The forecast 
-indicates a continuation of the upward trend with periodic seasonal fluctuations that align 
-with historical patterns. The strong seasonality is evident in the periodic peaks, with 
-slight smoothing over time due to parameter adjustment for stability. The forecasts are 
-reliable given the past performance metrics and the model's rigorous tuning. However, 
-potential uncertainties could arise from structural breaks or changes in pattern, not 
-reflected in historical data." user_query_response='The analysis determined the best 
-performing model and generated forecasts considering seasonality and trend, aiming for 
-accuracy and reliability surpassing basic seasonal models.'
-"""
+import pandas as pd
+from arch.data import sp500
+from timecopilot import TimeCopilot
 
+prices = sp500.load()["Adj Close"]
+returns = 100 * prices.pct_change().dropna()
+df = pd.DataFrame({"unique_id": "SP500", "ds": returns.index, "y": returns.values})
+
+tc = TimeCopilot(llm="openai:gpt-4o-mini")
+result = tc.analyze(df, target="variance", freq="B", h=5)
+
+print(result.eval_df)   # QLIKE of every compared model
+print(result.fcst_df)   # variance, sigma, VaR-99 and ES-99 of the selected model
+print(result.report)
+result.plot()           # returns, +/-2 sigma band, backtest VaR and its exceedances
 ```
 
-</details>
+- `y` must hold returns (in percent is best for the arch optimisers). A warning names any series that looks like prices.
+- Use `freq="B"` for daily returns: trading days have holidays, so pandas cannot infer the frequency.
+- The target can also come from the query: `tc.analyze(df, freq="B", query="forecast the volatility")` selects the variance.
 
----
+See [Variance target](../guide/variance.md).
 
-## Non-OpenAI LLM endpoints
-
-TimeCopilot uses [Pydantic](https://docs.pydantic.dev/latest/) to make calls to LLM endpoints, so it should be compatible with all endpoints [Pydantic supports](https://ai.pydantic.dev/models/overview/). Instructions on using other models/endpoints with Pydantic can be found on the matching Pydantic docs page, such as this page for [Google's models](https://ai.pydantic.dev/models/google/#api-key-generative-language-api).
-
-
-For more details see the [Examples](../examples/index.md) section, starting with the [LLM Providers](http://timecopilot.dev/examples/llm-providers/) notebook.
-
-Note: models need support for tool use to function properly with TimeCopilot.
-
----
-
-## Ask about the future
-
-With TimeCopilot, you can ask questions about the forecast in natural language. The agent will analyze the data, generate forecasts, and provide detailed answers to your queries. 
-
-Let's for example ask: **"how many air passengers are expected in the next 12 months?**"
+## 3. Ask follow-up questions
 
 ```python
-# Ask specific questions about the forecast
-result = tc.forecast(
-    df=df,
-    freq="MS",
-    query="how many air passengers are expected in the next 12 months?",
-)
-
-# The output will include:
-# - All the standard forecast information
-# - user_query_response: Detailed answer to your specific question
-#   analyzing the forecast in the context of your query
-print(result.output.user_query_response)
-
-"""
-The total expected air passengers for the next 12 months is approximately 5,919.
-"""
+answer = tc.query("Is the selected model better than the baseline, and by how much?")
+print(answer.output)
 ```
 
-You can ask other types of questions:
+The question agent sees the tables of the last analysis. Its sentences that quote a number found in no table are removed, and the answer ends with a note saying how many were removed. If the question asks for another horizon or frequency, the agent can run the analysis again first, with the same target and exogenous values.
 
-- **Trend analysis**:  
-"What's the expected passenger growth rate?"
-- **Seasonal patterns**:  
-"Which months have peak passenger traffic?"
-- **Specific periods**:  
-"What's the passenger forecast for summer months?"
-- **Comparative analysis**:  
-"How does passenger volume compare to last year?"
-- **Business insights**:  
-"Should we increase aircraft capacity next quarter?"
+## 4. Estimate without forecasting
 
----
+`estimate` calls no LLM. It estimates each model on all the data and returns the econometric reading.
 
-## Next Steps
+```python
+import pandas as pd
+from arch.data import sp500
+from timecopilot import TimeCopilot
 
-1. **Try TimeCopilot**: 
-    - Check out the examples above
-    - Join our [Discord server](https://discord.gg/7GEdHR6Pfg) for community support
-    - Share your use cases and feedback
-2. **Contribute**:
-    - We are passionate about contributions!
-    - Submit [feature requests and bug reports](https://timecopilot.dev/help/)
-    - Pick an item from the [roadmap](https://timecopilot.dev/roadmap/)
-    - Follow our [contributing](https://timecopilot.dev/contributing/) guide
-3. **Stay Updated**:
-    - Star the repository 
-    - Watch for new releases!
+prices = sp500.load()["Adj Close"]
+returns = 100 * prices.pct_change().dropna()
+df = pd.DataFrame({"unique_id": "SP500", "ds": returns.index, "y": returns.values})
+
+tc = TimeCopilot(llm="test")  # placeholder model: estimate never calls the LLM
+est = tc.estimate(df, target="variance", freq="B", models=["GARCH", "GJRGARCH", "EGARCH"])
+print(est.academic_table())
+```
+
+Output (5,030 daily returns from 1999 to 2018; under one second):
+
+```text
+                                                GARCH                         GJRGARCH                           EGARCH
+omega                           0.008546*** (0.00277)             0.01482*** (0.00298)             0.004756** (0.00202)
+alpha[1]                          0.09496*** (0.0115)                      0 (0.00903)               0.1352*** (0.0141)
+beta[1]                            0.9037*** (0.0113)               0.8968*** (0.0131)              0.9786*** (0.00339)
+nu                                   6.864*** (0.697)                  8.068*** (0.95)                 7.767*** (0.862)
+gamma[1]                                                            0.1948*** (0.0231)              -0.1593*** (0.0135)
+Mean of y                                     0.02143                          0.02143                          0.02143
+S.d. of y                                       1.203                            1.203                            1.203
+Exogenous regressors                               No                               No                               No
+Standard errors       Model-based (likelihood or OLS)  Model-based (likelihood or OLS)  Model-based (likelihood or OLS)
+ljungbox p                                      0.009                            0.027                            0.010
+arch_lm p                                       0.209                            0.192                            0.173
+jarque_bera p                                   0.000                            0.000                            0.000
+```
+
+Reading it: the Student-t degrees of freedom (`nu`) are around 7, so the returns have fat tails; in the GJR model `alpha[1]` sits at its lower bound 0 and the asymmetry `gamma[1]` carries the whole reaction to negative returns; no ARCH effect is left in the standardized residuals (ARCH-LM p above 0.17).
+
+See [Estimation](../guide/estimation.md) for the mean target, the residual and input tests, and the plots, and [Causal and panel estimators](../guide/causal.md) for `Design`.
+
+## 5. Command line
+
+```bash
+timecopilot forecast https://otexts.com/fpppy/data/AirPassengers.csv --llm openai:gpt-4o-mini
+timecopilot forecast returns.csv --target variance --freq B --horizon 5
+timecopilot forecast data.csv --query "How many passengers in total over the next 12 months?"
+timecopilot --llm openai:gpt-4o-mini   # interactive chat
+```
+
+Options of `timecopilot forecast`: `--llm/-l`, `--freq/-f`, `--horizon/-h`, `--seasonality/-s`, `--query/-q`, `--target/-t`, `--retries/-r`.

@@ -17,9 +17,9 @@ body:
       label: Initial Checklist
       description: Ensure you comply with the following before moving ahead.
       options:
-        - label: I confirm that I'm using the latest version of TimeCopilot.
+        - label: I confirm that I'm using the latest commit of main of TimeCopilot for Econometrics.
           required: true
-        - label: I confirm that I've reviewed my issue at https://github.com/TimeCopilot/timecopilot/issues before opening this one.
+        - label: I confirm that I've reviewed my issue at https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/issues before opening this one.
           required: true
 
   - type: textarea
@@ -50,7 +50,7 @@ body:
     attributes:
       label: Environment
       description: |
-        Which version of TimeCopilot are you using? Specify details of your local environment such as OS, architecture, Python and TimeCopilot's version. 
+        Which commit are you using? Specify your OS, architecture and Python version, the LLM, the call (analyze, query or estimate), the target (mean or variance), and the shape of the data (number of series, frequency, length).
       render: Text
     validations:
       required: true

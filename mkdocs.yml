@@ -1,11 +1,11 @@
-site_name: TimeCopilot
-site_description: The GenAI Forecasting Agent · LLMs x Foundation Time Series Models
-site_author: AzulGarza
+site_name: TimeCopilot for Econometrics
+site_description: Forecasting and estimation agent for economic and financial time series (fork of TimeCopilot)
+site_author: AzulGarza and contributors
 strict: true
-site_url: https://timecopilot.dev
+site_url: https://laslo15829-cpu.github.io/timecopilot_for-Econometrics/
 
-repo_name: TimeCopilot/timecopilot
-repo_url: https://github.com/TimeCopilot/timecopilot
+repo_name: laslo15829-cpu/timecopilot_for-Econometrics
+repo_url: https://github.com/laslo15829-cpu/timecopilot_for-Econometrics
 edit_uri: edit/main/docs
 
 watch:
@@ -14,12 +14,24 @@ watch:
 
 nav:
   - Home: index.md
-  - Getting Started: 
+  - Getting Started:
       - Introduction: getting-started/introduction.md
-      - Quickstart: getting-started/quickstart.md
       - Installation: getting-started/installation.md
-      - Time Series Model Hub: model-hub.md
-      - Forecasting Parameters: forecasting-parameters.md
+      - Quickstart: getting-started/quickstart.md
+      - Parameters: forecasting-parameters.md
+      - Model Hub: model-hub.md
+  - Guides:
+      - Targets: guide/targets.md
+      - Mean Target: guide/mean.md
+      - Variance Target: guide/variance.md
+      - Exogenous Regressors: guide/exogenous.md
+      - Multivariate Models: guide/multivariate.md
+      - Estimation: guide/estimation.md
+      - Causal and Panel Estimators: guide/causal.md
+      - Preprocessing: guide/preprocessing.md
+      - Reports and LLM Guards: guide/reports.md
+      - Compute Time: guide/compute-time.md
+      - Architecture: guide/architecture.md
   - Examples:
       - examples/index.md
       - Core Workflows:
@@ -56,21 +68,27 @@ nav:
           - sktime: examples/sktime.ipynb
   - API Reference:
       - api/agent.md
+      - api/evaluation.md
       - api/forecaster.md
-      - api/models/foundation/models.md
       - api/models/stats.md
+      - api/models/econometrics.md
+      - api/models/panel.md
       - api/models/prophet.md
       - api/models/ml.md
       - api/models/neural.md
+      - api/models/foundation/models.md
       - api/models/ensembles.md
       - api/models/adapters/adapters.md
       - api/models/utils/forecaster.md
+      - api/preprocessing.md
+      - api/models/utils/design.md
       - api/gift-eval/gift-eval.md
   - Experiments:
       - experiments/gift-eval.md
       - experiments/fev.md
   - Changelogs:
       - changelogs/index.md
+      - Changes in this fork: changelogs/fork.md
       - changelogs/v0.0.43.md
       - changelogs/v0.0.42.md
       - changelogs/v0.0.41.md
@@ -205,4 +223,4 @@ plugins:
             - griffe_inherited_docstrings:
                 merge: true
 
-copyright: 2026 - TimeCopilot
+copyright: 2026 - TimeCopilot and the TimeCopilot for Econometrics contributors

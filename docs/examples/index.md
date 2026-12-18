@@ -4,6 +4,9 @@ Interactive notebooks for common TimeCopilot workflows. Pick a section below bas
 
 For model API details, see the [Model Hub](../model-hub.md).
 
+!!! note "Notebooks from upstream TimeCopilot"
+    These notebooks come from upstream TimeCopilot: they forecast the level of a series (the mean target) with the upstream models, and still run on this fork. For the variance target, the econometric models, `estimate` and the causal estimators, the worked examples are in the guides: [Quickstart](../getting-started/quickstart.md), [Variance target](../guide/variance.md), [Estimation](../guide/estimation.md), [Causal and panel estimators](../guide/causal.md). The notebooks install `timecopilot` from PyPI (upstream): replace that cell with `pip install "git+https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git"` to run them on this fork.
+
 ## Core Workflows
 
 | Notebook | What you'll learn | Prerequisites |

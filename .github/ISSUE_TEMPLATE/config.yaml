@@ -3,12 +3,12 @@ blank_issues_enabled: true
 
 # Contact links
 contact_links:
-  - name: 💬 Join Discord
-    url: "https://discord.gg/7GEdHR6Pfg"
-    about: Ask questions and get help about TimeCopilot outside of GitHub issues.
   - name: 📖 Documentation
-    url: "https://timecopilot.dev/"
-    about: Check the docs before opening an issue.
+    url: "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/tree/main/docs"
+    about: Check the docs (guides, model hub, common problems) before opening an issue.
   - name: 🙌 Contributing Guide
-    url: "https://timecopilot.dev/contributing/"
-    about: Learn how to contribute to TimeCopilot.
+    url: "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/contributing.md"
+    about: The rules of this fork and how to run the tests.
+  - name: 💬 Upstream TimeCopilot (Discord)
+    url: "https://discord.gg/7GEdHR6Pfg"
+    about: Questions about the upstream agent, the foundation models and the forecasting engine.

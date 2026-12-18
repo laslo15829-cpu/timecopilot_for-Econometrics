@@ -289,22 +289,4 @@ The documentation sources are in [`docs/`](docs/):
 
 To build the site locally: `uv sync --group docs`, then `uv run zensical serve`.
 
----
-
-## Credits and citation
-
-The agent, the forecasting engine (`foundationforecast`), the foundation models and the GIFT-Eval integration come from TimeCopilot, by Azul Garza and Renée Rosillo. Please cite their paper:
-
-```
-@misc{garza2025timecopilot,
-      title={TimeCopilot},
-      author={Azul Garza and Renée Rosillo},
-      year={2025},
-      eprint={2509.00616},
-      archivePrefix={arXiv},
-      primaryClass={cs.LG},
-      url={https://arxiv.org/abs/2509.00616},
-}
-```
-
-The econometric layer relies on [statsmodels](https://www.statsmodels.org), [arch](https://arch.readthedocs.io), [linearmodels](https://bashtage.github.io/linearmodels/), [ivmodels](https://github.com/mlondschien/ivmodels), [marginaleffects](https://marginaleffects.com), [DoubleML](https://docs.doubleml.org), [EconML](https://econml.azurewebsites.net), [ruptures](https://centre-borelli.github.io/ruptures-docs/), [wildboottest](https://github.com/py-econometrics/wildboottest), [dieboldmariano](https://pypi.org/project/dieboldmariano/) and [vartests](https://pypi.org/project/vartests/). License: MIT, as upstream.
+tps://docs.doubleml.org), [EconML](https://econml.azurewebsites.net), [ruptures](https://centre-borelli.github.io/ruptures-docs/), [wildboottest](https://github.com/py-econometrics/wildboottest), [dieboldmariano](https://pypi.org/project/dieboldmariano/) and [vartests](https://pypi.org/project/vartests/). License: MIT, as upstream.

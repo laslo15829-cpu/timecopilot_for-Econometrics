@@ -2,7 +2,7 @@
 unit and ds the date. They estimate, they do not forecast (`forecasts` is
 False): they run in `TimeCopilot.estimate` only."""
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import numpy as np
 import pandas as pd
@@ -38,7 +38,7 @@ class PanelFE(Forecaster):
     (Arellano-Bond GMM) has no maintained Python package."""
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
-    exogenous: ClassVar[bool] = True
+    exogenous: bool = True
     panel: ClassVar[bool] = True
     forecasts: ClassVar[bool] = False
 
@@ -177,7 +177,7 @@ class IV2SLS(Forecaster):
     Montiel Olea-Pflueger's effective F outside pyfixest, Lee et al.'s tF."""
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
-    exogenous: ClassVar[bool] = True
+    exogenous: bool = True
     forecasts: ClassVar[bool] = False
     needs_design: ClassVar[bool] = True
 
@@ -219,7 +219,8 @@ class IV2SLS(Forecaster):
         model = LinearModelsIV2SLS(
             data["y"], exog, data[[design.treatment]], data[list(design.instruments)]
         )
-        res = model.fit(cov_type="clustered", clusters=clusters)
+        # IVResults (linearmodels types fit() as the OLS results it derives from)
+        res: Any = model.fit(cov_type="clustered", clusters=clusters)
         key = "iv"
         shown = [design.treatment, "const", *controls]
         rows = [
@@ -290,7 +291,7 @@ class OLSX(Forecaster):
     the model has interactions. marginaleffects needs Python >= 3.12."""
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
-    exogenous: ClassVar[bool] = True
+    exogenous: bool = True
     forecasts: ClassVar[bool] = False
 
     def __init__(self, alias: str = "OLSX"):
@@ -411,7 +412,7 @@ class DoubleMLPLR(Forecaster):
     confounders only: the sensitivity says how far the result holds."""
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
-    exogenous: ClassVar[bool] = True
+    exogenous: bool = True
     forecasts: ClassVar[bool] = False
     needs_design: ClassVar[bool] = True
     assumption: ClassVar[str] = (
@@ -517,7 +518,7 @@ class LinearDMLCATE(Forecaster):
     each moderator, the others at their median."""
 
     supported_targets: ClassVar[frozenset[str]] = frozenset({"mean"})
-    exogenous: ClassVar[bool] = True
+    exogenous: bool = True
     forecasts: ClassVar[bool] = False
     needs_design: ClassVar[bool] = True
     assumption: ClassVar[str] = (

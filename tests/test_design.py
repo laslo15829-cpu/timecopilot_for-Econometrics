@@ -43,7 +43,7 @@ def test_design_reaches_the_estimator_and_others_ignore_it():
 
 
 def test_non_forecasting_estimators_are_left_out_of_the_comparison():
-    dataset = SimpleNamespace(df=_data().drop(columns="d"))
+    dataset = SimpleNamespace(df=_data().drop(columns="d"), seasonality=1)
     kept, note = mean.usable(dataset, [_Estimator(), ARDL()])
     assert [m.alias for m in kept] == ["ARDL"]
     assert "Estimator" in note and "do not forecast" in note

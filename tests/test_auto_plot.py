@@ -45,7 +45,7 @@ def test_figure_is_shown_once_in_a_notebook(monkeypatch):
 
     from timecopilot.agent import _show_in_notebook
 
-    shown = []
+    shown: list = []
     monkeypatch.setattr(IPython, "get_ipython", lambda: type("K", (), {"kernel": 1}))
     monkeypatch.setattr(IPython.display, "display", shown.append)
     fig = plt.figure()

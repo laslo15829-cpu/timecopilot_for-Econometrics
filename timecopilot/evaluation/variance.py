@@ -181,7 +181,7 @@ def _one_step_until(model, ys: list[np.ndarray], n_test: int, deadline):
 
 def one_step_cv(
     df, models, n_test: int, time_budget: float | None = None
-) -> tuple[pd.DataFrame, list[str], float | None]:
+) -> tuple[pd.DataFrame, list[str], float | None, dict[str, float]]:
     """unique_id, ds, cutoff, y and one column per model, for the last n_test days.
 
     The models that are not `optional` run first, all of them. Then the
@@ -190,8 +190,11 @@ def one_step_cv(
     or not started are skipped. None: no limit.
 
     Returns:
-        The forecasts, the aliases of the skipped models, and the deadline
-        (time.perf_counter() value) at the end of the budget, None if no limit.
+        The forecasts, the aliases of the skipped models, the deadline
+        (time.perf_counter() value) at the end of the budget, None if no
+        limit, and the share of days in fallback of each model run (days
+        whose estimation failed and whose forecast is the sample variance of
+        the window, over every series).
     """
     series = [s for _, s in df.groupby("unique_id", sort=False)]
     frames = []
@@ -202,7 +205,9 @@ def one_step_cv(
         frames.append(out)
     ordered = sorted(models, key=lambda m: getattr(m, "optional", False))
     ys = [s["y"].to_numpy(dtype=float) for s in series]
-    skipped, deadline, half = [], None, None
+    skipped: list[str] = []
+    deadline, half = None, None
+    fallback: dict[str, float] = {}
     for model in ordered:
         optional = getattr(model, "optional", False)
         if optional and deadline is None and time_budget is not None:
@@ -213,44 +218,99 @@ def one_step_cv(
         if results is None:
             skipped.append(model.alias)
             continue
-        for out, (variance, _) in zip(frames, results, strict=True):
+        failed = days = 0
+        for out, (variance, fits) in zip(frames, results, strict=True):
             out[model.alias] = variance
+            failed += sum(getattr(fit, "fallback", False) for fit in fits)
+            days += len(fits)
+        fallback[model.alias] = failed / days if days else 0.0
     if deadline is None and time_budget is not None:
         deadline = time.perf_counter() + time_budget
-    return pd.concat(frames, ignore_index=True), skipped, deadline
+    return pd.concat(frames, ignore_index=True), skipped, deadline, fallback
+
+
+MAX_FALLBACK_SHARE = 0.05
+"""A model whose estimation failed on more than this share of the days of
+the comparison (forecast replaced by the sample variance of the window) is
+not ranked: its score would be that of the sample variance, under its name."""
+SHORT_MIN_TRAIN = 100
+"""Short series: fewest returns before the first window of the comparison."""
+SHORT_MAX_WINDOWS = 20
+
+
+def _short_windows(df: pd.DataFrame, h: int) -> int:
+    """Windows of h days of the comparison of a short series: as many as the
+    shortest series allows after SHORT_MIN_TRAIN returns (half the series at
+    least), at most SHORT_MAX_WINDOWS."""
+    shortest = int(df.groupby("unique_id").size().min())
+    train = max(SHORT_MIN_TRAIN, shortest // 2)
+    return int(max(1, min(SHORT_MAX_WINDOWS, (shortest - train) // h)))
+
+
+def _fallback_text(fallback: dict[str, float], excluded: list[str]) -> str:
+    """The days in fallback of each model that had some, and the models left
+    out of the ranking."""
+    shares = {m: s for m, s in fallback.items() if s > 0}
+    if not shares:
+        return "Days in fallback (estimation failed): none."
+    parts = ", ".join(f"{m} {100 * s:.1f}%" for m, s in sorted(shares.items()))
+    text = (
+        "Days in fallback (estimation failed, forecast replaced by the sample "
+        f"variance of the window): {parts}."
+    )
+    if excluded:
+        text += (
+            f" Not ranked (more than {100 * MAX_FALLBACK_SHARE:g}% of days in "
+            f"fallback): {', '.join(excluded)}."
+        )
+    return text
 
 
 def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
     """QLIKE of one-day-ahead forecasts over the backtest period, with
-    Diebold-Mariano and MCS. Short series (< 300 days): cross-validation.
-    `dataset.time_budget`: seconds on top of the required models (see
-    TIME_BUDGET); sets `dataset.deadline` for the VaR backtest.
+    Diebold-Mariano and MCS. Short series (< 300 days): cross-validation on
+    several windows of h days (see _short_windows). `dataset.time_budget`:
+    seconds on top of the required models (see TIME_BUDGET); sets
+    `dataset.deadline` for the VaR backtest.
+
+    A model with more than MAX_FALLBACK_SHARE of its days in fallback is
+    left out of the ranking (the baseline is always kept).
 
     Returns:
-        eval_df, the one-day-ahead forecasts (None for the fallback) and the
-        text of the tests.
+        eval_df, the forecasts compared (one-day-ahead, or the windows of a
+        short series) and the text of the tests.
     """
     n_sel, n_bt = _periods(dataset.df)
     budget = getattr(dataset, "time_budget", None)
     skipped: list[str] = []
+    fallback: dict[str, float] = {}
     if n_bt < 50:
-        cv = TimeCopilotForecaster(models=models).cross_validation(
-            df=dataset.df, h=dataset.h, freq=dataset.freq
-        )
-    elif n_sel:
-        cv, skipped, dataset.deadline = one_step_cv(
+        return _compare_short(dataset, models)
+    if n_sel:
+        cv, skipped, dataset.deadline, fallback = one_step_cv(
             _drop_last(dataset.df, n_bt), models, n_sel, budget
         )
     else:
-        cv, skipped, dataset.deadline = one_step_cv(dataset.df, models, n_bt, budget)
-    aliases = [m.alias for m in models if m.alias not in skipped]
+        cv, skipped, dataset.deadline, fallback = one_step_cv(
+            dataset.df, models, n_bt, budget
+        )
+    threshold = getattr(dataset, "max_fallback_share", MAX_FALLBACK_SHARE)
+    excluded = [
+        m.alias
+        for m in models
+        if fallback.get(m.alias, 0.0) > threshold and m.alias != BASELINE
+    ]
+    aliases = [
+        m.alias for m in models if m.alias not in skipped and m.alias not in excluded
+    ]
+    cv = cv.drop(columns=excluded)
     eval_df = score(cv, dataset.df, aliases)
     eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
-    if n_bt < 50:
-        return eval_df, None, ""
     note = (
         f"QLIKE of {n_sel or n_bt} one-day-ahead forecasts per series. "
         + _period_text(n_sel, n_bt)
+        + "\n"
+        + _fallback_text(fallback, excluded)
         + "\n"
         + dm_summary(cv, eval_df, aliases, baseline=BASELINE)
         + "\n"
@@ -263,6 +323,41 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
             "\nNot compared (time budget of the analysis reached): "
             f"{', '.join(skipped)}."
         )
+    return eval_df, cv, note
+
+
+def _compare_short(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
+    """Comparison of a series too short for the one-day-ahead protocol (under
+    TEST_DAYS + 50 days): cross-validation on several windows of h days,
+    QLIKE, and the Diebold-Mariano and MCS tests when there are 2 windows or
+    more. The text says that the protocol changed."""
+    n_windows = _short_windows(dataset.df, dataset.h)
+    cv = TimeCopilotForecaster(models=models).cross_validation(
+        df=dataset.df,
+        h=dataset.h,
+        freq=dataset.freq,
+        n_windows=n_windows,
+        step_size=dataset.h,
+    )
+    aliases = [m.alias for m in models if m.alias in cv.columns]
+    eval_df = score(cv, dataset.df, aliases)
+    eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+    shortest = int(dataset.df.groupby("unique_id").size().min())
+    note = (
+        f"Series too short for the one-day-ahead protocol ({shortest} returns, "
+        f"{TEST_DAYS + 50} needed): QLIKE over {n_windows} window(s) of "
+        f"{dataset.h} days, each model re-estimated before each window. No "
+        "separate days are kept for the VaR backtest."
+    )
+    if n_windows >= 2:
+        note += (
+            "\n"
+            + dm_summary(cv, eval_df, aliases, baseline=BASELINE, h=dataset.h)
+            + "\n"
+            + mcs_summary(cv, aliases)
+        )
+    else:
+        note += " One window only: no Diebold-Mariano nor MCS test."
     return eval_df, cv, note
 
 
@@ -394,7 +489,15 @@ def factual_text(result) -> dict[str, str]:
         values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
         comparison = f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}."
         cv_df = getattr(result, "cv_df", None)
-        if cv_df is not None:
+        note = getattr(result, "compare_note", None)
+        if note:
+            # the text of the comparison as run: periods, days in fallback,
+            # models not ranked, Diebold-Mariano, MCS, calibration
+            comparison = (
+                f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}.\n"
+                + note
+            )
+        elif cv_df is not None:
             models = list(scores.index)
             n = len(cv_df) // cv_df["unique_id"].nunique()
             comparison = (

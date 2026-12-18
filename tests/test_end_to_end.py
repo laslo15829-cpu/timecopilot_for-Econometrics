@@ -237,3 +237,26 @@ def test_bad_inputs_are_refused(change, message):
     )
     with pytest.raises(ValueError, match=message):
         tc.analyze(change(df), h=H, freq="MS", seasonality=12, X_df=future)
+
+
+# 9. The LLM keeps a model that is not the lowest score: on the last try the
+#    code selects the best model itself and the report says so.
+def test_last_try_selects_the_lowest_score_and_says_so():
+    df = _monthly()
+    models = ["SeasonalNaive", "HistoricAverage", "AutoARIMA"]
+    tc = TimeCopilot(
+        llm=_llm(models, "HistoricAverage"),
+        forecasters=[SeasonalNaive(), HistoricAverage(), AutoARIMA()],
+    )
+    result = tc.analyze(df, h=H, freq="MS", seasonality=12)
+    scores = result.eval_df.drop(columns="metric").iloc[0]
+    best = scores.idxmin()
+    assert best != "HistoricAverage"
+    assert result.output.selected_model == best
+    assert best in result.fcst_df.columns
+    assert "HistoricAverage" not in result.fcst_df.columns
+    note = f"Model selected by the code: {best}"
+    assert result.report.startswith(f"> {note}")
+    assert "The LLM proposed HistoricAverage" in result.output.reason_for_selection
+    assert result.selection_note is not None
+    assert result.selection_note.startswith(note)

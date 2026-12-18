@@ -4,6 +4,7 @@ estimators."""
 
 import numpy as np
 import pandas as pd
+import pytest
 from arch import arch_model
 
 from timecopilot.evaluation import estimation
@@ -32,8 +33,8 @@ def test_autoets_writes_its_chosen_model_and_parameters():
 
 def test_parameter_at_its_bound_is_flagged():
     y = np.random.default_rng(0).standard_t(5, 1000)
-    res = arch_model(y, mean="Zero", vol="GARCH", p=1, o=1, q=1, power=1.0, dist="t")
-    res = res.fit(disp="off")
+    model = arch_model(y, mean="Zero", vol="GARCH", p=1, o=1, q=1, power=1.0, dist="t")
+    res = model.fit(disp="off")
     assert _at_bound(res) == ("beta[1]",)  # this series puts beta at 0
     spec = {"dist": "t", "vol": "GARCH", "power": 1.0}
     text = describe_fits({"s": _arch_fit(res, spec)})
@@ -43,6 +44,8 @@ def test_parameter_at_its_bound_is_flagged():
 
 
 def test_dml_estimators_state_their_assumption():
+    pytest.importorskip("doubleml", reason="DoubleML is installed on Python 3.12+ only")
+    pytest.importorskip("econml", reason="EconML is installed on Python 3.12+ only")
     rng = np.random.default_rng(0)
     n_units, n_dates = 20, 10
     n = n_units * n_dates

@@ -2,6 +2,7 @@
 Toda-Yamamoto Granger test."""
 
 import inspect
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -65,7 +66,8 @@ def _returns(seed=0, n=800):
 
 def test_exogenous_tag_drives_supports_native_futr_exog():
     for model in DEFAULT_MODELS + DEFAULT_VARIANCE_MODELS:
-        assert model.supports_native_futr_exog() == type(model).exogenous, model.alias
+        # a wrapper (BoxCox, Interpolated) takes the tag of the model it wraps
+        assert model.supports_native_futr_exog() == model.exogenous, model.alias
     assert AutoARIMA.exogenous and SARIMAX.exogenous and VAR.exogenous
     assert not GARCH.exogenous and not AutoRidge.exogenous
 
@@ -154,12 +156,14 @@ def test_econometric_estimate_matches_statsmodels():
     df = _regression()
     table = ARDL().estimate(df, h=6, freq="MS")
     assert list(table.columns) == INFERENCE_COLUMNS
-    spec = ARDL().fixed_specification(df["y"].to_numpy(), "MS", df[["x"]].to_numpy())
+    fixed = ARDL().fixed_specification(df["y"].to_numpy(), "MS", df[["x"]].to_numpy())
+    spec = fixed.specification
+    assert spec is not None
     ref = SMARDL(
         df["y"].to_numpy(),
-        spec.specification["lags"],
+        spec["lags"],
         df[["x"]].to_numpy(),
-        spec.specification["order"],
+        spec["order"],
         trend="c",
     ).fit()
     coef = table[table["kind"] == "coefficient"].set_index("term")
@@ -183,7 +187,9 @@ def test_multivariate_estimate_matches_statsmodels_var():
     df = _pair()
     table = VAR().estimate(df, h=6, freq="MS")
     wide = df.pivot(index="ds", columns="unique_id", values="y")
-    lags = VAR().fixed_specification(wide, "MS").specification["lags"]
+    spec = VAR().fixed_specification(wide, "MS").specification
+    assert spec is not None
+    lags = spec["lags"]
     ref = SMVAR(wide).fit(lags, trend="c")
     coef = table[table["kind"] == "coefficient"].set_index("term")["estimate"]
     assert coef["a: L1.b"] == pytest.approx(ref.params.loc["L1.b", "a"])
@@ -192,8 +198,9 @@ def test_multivariate_estimate_matches_statsmodels_var():
 def test_variance_estimate_matches_arch():
     df = _returns()
     table = GARCH().estimate(df, h=1, freq="B")
+    assert table is not None
     coef = table[table["kind"] == "coefficient"].set_index("term")
-    ref = arch_model(df["y"].to_numpy(), mean="Zero", dist="t").fit(disp="off")
+    ref: Any = arch_model(df["y"].to_numpy(), mean="Zero", dist="t").fit(disp="off")
     for term in ("omega", "alpha[1]", "beta[1]"):
         assert coef.loc[term, "estimate"] == pytest.approx(ref.params[term], rel=1e-3)
         assert coef.loc[term, "std_error"] == pytest.approx(ref.std_err[term], rel=1e-2)

@@ -153,8 +153,11 @@ def test_smearing_removes_most_of_the_level_bias():
     data = sim.simulate([0.05, 0.1, 0.85, 6], 1500)
     y, true = data["data"].to_numpy(), data["volatility"].to_numpy()[-250:] ** 2
     smeared, fits = ThetaVol().one_step_variance(y, 250)
-    naive = ThetaVol()
-    naive.calibration_days = 10**9  # forces the log_squares shift
+
+    class NoSmearing(ThetaVol):
+        calibration_days = 10**9  # forces the log_squares shift
+
+    naive = NoSmearing()
     old, _ = naive.one_step_variance(y, 250)
     assert abs(np.mean(smeared / true) - 1) < abs(np.mean(old / true) - 1) / 2
     assert (
@@ -162,3 +165,23 @@ def test_smearing_removes_most_of_the_level_bias():
         < qlike_pointwise(y[-250:], old).mean()
     )
     assert all("c" in f.params for f in fits)
+
+
+def test_stochvol_is_calibrated_like_the_true_model():
+    """GARCH(1,1) returns with t errors: the one-day-ahead forecasts of
+    StochVol (smearing) are on the scale of those of the true GARCH. With the
+    constant of the normal law they were about 13% too high (r^2/variance
+    0.84 against 0.97 for GARCH over 450 forecasts)."""
+    from arch.univariate import arch_model
+
+    from timecopilot.models.stats import GARCH
+
+    sv, garch = [], []
+    for seed in range(3):
+        np.random.seed(seed)  # arch's simulate draws from numpy's global state
+        sim = arch_model(None, mean="Zero", vol="GARCH", p=1, q=1, dist="t")
+        y = sim.simulate([0.02, 0.08, 0.9, 6.0], 1400).data.to_numpy(dtype=float)
+        for t in range(1100, 1400, 10):
+            sv.append(y[t] ** 2 / StochVol()._forecast_variance(y[:t], 1)[0])
+            garch.append(y[t] ** 2 / GARCH()._forecast_variance(y[:t], 1)[0])
+    assert 0.93 < np.sum(sv) / np.sum(garch) < 1.1

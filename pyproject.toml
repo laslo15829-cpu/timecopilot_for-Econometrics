@@ -13,6 +13,7 @@ dev = [
   "pytest-cov",
   "pytest-mock>=3.15.1",
   "pytest-rerunfailures>=15.1",
+  "pytest-timeout>=2.3",
   "pytest-xdist>=3.8.0",
   "pytest>=8.4.2",
   "python-dotenv>=1.0",
@@ -159,6 +160,9 @@ disable_error_code = ["no-redef"] # for fasthtml
 
 [tool.pytest.ini_options]
 addopts = "-m 'not docs and not live and not gift_eval and not distributed' -n auto"
+# a test that hangs fails after this many seconds instead of freezing the run
+# (pytest-timeout; the CI passes its own value)
+timeout = 900
 markers = [
   "distributed: marks tests that require distributed backends (spark, dask, ray)",
   "docs: marks tests related to documentation",

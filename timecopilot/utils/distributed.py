@@ -143,10 +143,11 @@ def _is_supported_distributed_df(df: Any) -> bool:
 
 def _maybe_repartition_df(df: AnyDataFrame) -> AnyDataFrame:
     df_module = type(df).__module__
-    if (
-        "dask.dataframe" in df_module or "dask_expr" in df_module
-    ) and df.npartitions == 1:
-        return df.repartition(npartitions=2)
+    if "dask.dataframe" in df_module or "dask_expr" in df_module:
+        # A dask DataFrame, which the AnyDataFrame union does not name.
+        ddf: Any = df
+        if ddf.npartitions == 1:
+            return ddf.repartition(npartitions=2)
     return df
 
 
@@ -230,11 +231,12 @@ def _patch_torch_dataloader_for_daemon():
         kwargs["num_workers"] = 0
         _orig_init(self, *args, **kwargs)
 
-    torch.utils.data.DataLoader.__init__ = _patched_init
+    # setattr: mypy forbids assigning to a method, which is what a patch does.
+    setattr(_DataLoader, "__init__", _patched_init)  # noqa: B010
     try:
         yield
     finally:
-        torch.utils.data.DataLoader.__init__ = _orig_init
+        setattr(_DataLoader, "__init__", _orig_init)  # noqa: B010
 
 
 def _forecast_wrapper(

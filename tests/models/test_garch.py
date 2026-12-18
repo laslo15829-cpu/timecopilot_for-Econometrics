@@ -81,6 +81,7 @@ def test_autogarch_selects_a_model():
     model = AutoGARCH(vols=("GARCH", "GJR"), max_p=1, max_q=1, dists=("normal", "t"))
     out = model.forecast(_returns(), h=3, freq="D")
     assert AutoGARCH.supported_targets == frozenset({"variance"})
+    assert model.selected_ is not None
     assert model.selected_[0] in ("GARCH", "GJR")
     assert np.isfinite(out["AutoGARCH"]).all() and (out["AutoGARCH"] > 0).all()
 

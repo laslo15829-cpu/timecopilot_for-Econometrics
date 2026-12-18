@@ -5,8 +5,8 @@ import pytest
 from timecopilot import Design
 from timecopilot.models.panel import DoubleMLPLR, LinearDMLCATE
 
-pytest.importorskip("doubleml")
-pytest.importorskip("econml")
+pytest.importorskip("doubleml", reason="DoubleML is installed on Python 3.12+ only")
+pytest.importorskip("econml", reason="EconML is installed on Python 3.12+ only")
 
 
 def _data(n_units=40, n_dates=15, seed=0):

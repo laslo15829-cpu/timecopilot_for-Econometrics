@@ -103,11 +103,11 @@ class Forecaster(_Forecaster):
     """Forecast targets this model can handle (e.g. `"mean"` for the level of
     the series). Used to pick the models that fit the requested target."""
 
-    selects_specification: ClassVar[bool] = False
+    selects_specification: bool = False
     """True for the Auto models, which choose a specification (ARIMA order,
     ETS components...) before estimating it: see `fixed_specification`."""
 
-    exogenous: ClassVar[bool] = False
+    exogenous: bool = False
     """True for the models that take exogenous regressors (the columns of `df`
     other than unique_id, ds and y, with their future values in `X_df`). Read
     through `supports_native_futr_exog`; a model whose support depends on its
@@ -122,7 +122,7 @@ class Forecaster(_Forecaster):
     """False for the estimators that do not forecast (panels, IV, DML): they
     only run in `estimate`, and the forecast comparison leaves them out."""
 
-    optional: ClassVar[bool] = False
+    optional: bool = False
     """False: always compared, in full, whatever models the LLM names
     (statistical, statsmodels and arch models: fast, and the reference of
     academic and market econometrics). True: compared only when the LLM names
@@ -258,6 +258,10 @@ class VolatilityFit:
     at_bound: tuple[str, ...] = ()
     """Parameters estimated on a bound of their space (e.g. alpha = 0): their
     standard errors and p-values are not valid there."""
+    fallback: bool = False
+    """True when the estimation failed and the forecast is the sample variance
+    of the window instead of the model's: the evaluation counts these days
+    (see evaluation.variance.one_step_cv) and says so."""
 
 
 class VolatilityForecaster(Forecaster):
@@ -308,7 +312,7 @@ class VolatilityForecaster(Forecaster):
                 fits.append(self._last_fit)
             except Exception:
                 out[i] = np.var(sample, ddof=1)
-                fits.append(VolatilityFit())
+                fits.append(VolatilityFit(fallback=True))
         return out, fits
 
     @property
@@ -384,7 +388,7 @@ class VolatilityForecaster(Forecaster):
             except Exception:
                 # Fallback: the sample variance of the returns, flat over h.
                 variance = np.full(h, np.var(y, ddof=1))
-                fit = VolatilityFit()
+                fit = VolatilityFit(fallback=True)
             self.fits_[uid] = fit
             last_ds = pd.Timestamp(series["ds"].iloc[-1])
             out.append(
@@ -605,5 +609,5 @@ class LogVarianceForecaster(VolatilityForecaster):
         for i in np.flatnonzero(~np.isfinite(out)):
             # Same fallback as the base class, for each failed day.
             out[i] = np.var(y[i : window + i], ddof=1)
-            fits[i] = VolatilityFit()
+            fits[i] = VolatilityFit(fallback=True)
         return out, fits

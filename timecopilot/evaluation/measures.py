@@ -94,7 +94,7 @@ def dm_summary(
 
     losses = qlike_losses(cv_df, models) if losses is None else losses
     scores = {m: float(eval_df[m].iloc[0]) for m in models}
-    ranked = sorted(scores, key=scores.get)
+    ranked = sorted(scores, key=scores.__getitem__)
     best = ranked[0]
     # dm_test applies loss(actual, forecast) to each point: with the losses
     # already computed, the "forecasts" are the losses and loss() returns them.
@@ -205,7 +205,7 @@ def describe_fits(fits_by_id: dict) -> str:
     estimated by likelihood), persistence and half-life."""
     lines = []
     for uid, fit in fits_by_id.items():
-        if not fit.params:
+        if fit.fallback or not fit.params:
             lines.append(f"{uid}: fallback to the sample variance (no fit)")
             continue
         values = ", ".join(_describe_param(fit, k) for k in fit.params)

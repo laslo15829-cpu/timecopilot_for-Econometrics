@@ -4,6 +4,8 @@
 
 # TimeCopilot for Econometrics
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/examples/colab-quickstart.ipynb)
+
 *A forecasting and estimation agent for economic and financial time series: one model zoo, two targets (the level and the conditional variance), and every number written by the code.*
 
 This repository is a fork of [TimeCopilot](https://github.com/TimeCopilot/timecopilot) (v0.0.43), the open-source agent that pairs large language models (LLMs) with forecasting models. The fork keeps the upstream engine, its foundation models and its API, and adds what an econometric or market analysis needs:
@@ -53,45 +55,13 @@ pip install -e .
 - The double machine learning estimators (`DoubleMLPLR`, `LinearDMLCATE`) and the marginal effects of `OLSX` need Python 3.12 or later: DoubleML, EconML and marginaleffects are installed only there.
 - The agent needs an LLM that supports tool calls. Any provider supported by [pydantic-ai](https://ai.pydantic.dev/models/overview/) works (OpenAI, Anthropic, Google Gemini, Mistral, Ollama, AWS Bedrock…). Set the provider's key as an environment variable, for example `OPENAI_API_KEY` or `GOOGLE_API_KEY`. `estimate` never calls the LLM, but `TimeCopilot(llm=...)` builds the provider's client, which needs its key: without one, pass `llm="test"` (pydantic-ai's placeholder model, never called by `estimate`).
 
-On Google Colab, nothing is installed in a new session: run this cell first, before any other. It installs the fork, removes the preinstalled `torchvision` and `torchaudio` (they break once the fork installs its `torch`: `RuntimeError: operator torchvision::nms does not exist`), checks that `timecopilot` imports, then restarts the session by itself. Colab then shows "Your session crashed": this is expected. Run the next cells after the restart.
-
-```python
-import os
-import subprocess
-import sys
-
-REPO = "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git"
-BRANCH = "main"  # or the branch of a pull request
-
-if os.path.isdir("/content/tc/.git"):
-    !git -C /content/tc fetch -q origin {BRANCH}
-    !git -C /content/tc checkout -q {BRANCH}
-    !git -C /content/tc pull -q --ff-only origin {BRANCH}
-else:
-    !git clone -q -b {BRANCH} {REPO} /content/tc
-!pip install -q -e /content/tc nest-asyncio
-!pip uninstall -y -q torchvision torchaudio
-
-# Check the install in a fresh Python before restarting: on failure, the
-# session is not restarted and the error is shown here.
-check = subprocess.run(
-    [sys.executable, "-c", "import timecopilot; print(timecopilot.__file__)"],
-    capture_output=True,
-    text=True,
-)
-if check.returncode != 0:
-    raise RuntimeError("The install failed:\n" + check.stderr[-3000:])
-print("installed:", check.stdout.strip())
-os.kill(os.getpid(), 9)  # restarts the session: "session crashed" is expected
-```
-
-See [Installation](docs/getting-started/installation.md) for the check cell, the clean reinstall and Gemini on Colab.
+On Google Colab: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/examples/colab-quickstart.ipynb) (about 10 min, needs only the secret `GOOGLE_API_KEY`). See [Google Colab](docs/getting-started/colab.md) for the cell times and the install cell for your own notebook.
 
 ---
 
 ## Quickstart
 
-Install the fork first (see [Installation](#installation); on Google Colab, run the setup cell, then the examples in new cells after the restart). The examples use OpenAI and need `OPENAI_API_KEY`. To use Gemini instead, replace the `llm=` argument, as shown in [Installation](docs/getting-started/installation.md#llm-providers). On Colab, run `import nest_asyncio; nest_asyncio.apply()` once before the first call, and show each plot with `import matplotlib.pyplot as plt; plt.show()` if it does not appear.
+Install the fork first (see [Installation](#installation)). The examples use OpenAI and need `OPENAI_API_KEY`. To use Gemini instead, replace the `llm=` argument, as shown in [Installation](docs/getting-started/installation.md#llm-providers). For Colab, see [Google Colab](docs/getting-started/colab.md).
 
 ### Forecast the level of a series (mean target)
 

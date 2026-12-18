@@ -66,68 +66,7 @@ tc = TimeCopilot(llm=llm)
 
 ## Google Colab
 
-Colab preinstalls `torchvision` and `torchaudio` built for its own `torch`. Installing the fork replaces `torch` with the version it needs, and the old `torchvision` then fails at import: `RuntimeError: operator torchvision::nms does not exist`. The fork does not use them, so the setup cell removes them.
-
-Run this cell first, once per new session, before any other cell. It clones the fork (or updates the clone), installs it, removes `torchvision` and `torchaudio`, checks in a separate Python process that `timecopilot` imports, then restarts the session by itself so that Python loads the new packages. Colab then shows "Your session crashed": this is expected. If the install failed, the cell stops with the error instead of restarting.
-
-```python
-import os
-import subprocess
-import sys
-
-REPO = "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git"
-BRANCH = "main"  # or the branch of a pull request
-
-if os.path.isdir("/content/tc/.git"):
-    !git -C /content/tc fetch -q origin {BRANCH}
-    !git -C /content/tc checkout -q {BRANCH}
-    !git -C /content/tc pull -q --ff-only origin {BRANCH}
-else:
-    !git clone -q -b {BRANCH} {REPO} /content/tc
-!pip install -q -e /content/tc nest-asyncio
-!pip uninstall -y -q torchvision torchaudio
-
-# Check the install in a fresh Python before restarting: on failure, the
-# session is not restarted and the error is shown here.
-check = subprocess.run(
-    [sys.executable, "-c", "import timecopilot; print(timecopilot.__file__)"],
-    capture_output=True,
-    text=True,
-)
-if check.returncode != 0:
-    raise RuntimeError("The install failed:\n" + check.stderr[-3000:])
-print("installed:", check.stdout.strip())
-os.kill(os.getpid(), 9)  # restarts the session: "session crashed" is expected
-```
-
-Then, in a new cell, check the setup:
-
-```python
-import nest_asyncio
-
-nest_asyncio.apply()  # run_sync needs it in a notebook
-
-import torch
-import timecopilot
-from timecopilot import TimeCopilot
-
-print("torch", torch.__version__, "| timecopilot from", timecopilot.__file__)
-```
-
-The path must be `/content/tc/timecopilot/__init__.py`. After a `git pull`, run the setup cell again: Python keeps the old modules in memory until the session restarts.
-
-If the `torchvision::nms` error still shows, the session was not restarted after the install: run `!pip uninstall -y torchvision torchaudio`, then Runtime > Restart session.
-
-### Clean reinstall
-
-When an install went wrong (interrupted `pip`, mixed versions), remove everything and start again:
-
-```python
-!pip uninstall -y timecopilot torchvision torchaudio
-!rm -rf /content/tc
-```
-
-Then Runtime > Restart session, and run the setup cell above.
+See [Google Colab](colab.md): a ready notebook ([![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/examples/colab-quickstart.ipynb)) and the install cell for your own notebook.
 
 ## Running the tests
 

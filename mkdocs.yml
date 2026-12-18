@@ -17,6 +17,7 @@ nav:
   - Getting Started:
       - Introduction: getting-started/introduction.md
       - Installation: getting-started/installation.md
+      - Google Colab: getting-started/colab.md
       - Quickstart: getting-started/quickstart.md
       - Parameters: forecasting-parameters.md
       - Model Hub: model-hub.md
@@ -40,6 +41,7 @@ nav:
           - Cryptocurrency Walkthrough: examples/cryptocurrency-quickstart.ipynb
       - Agent and LLMs:
           - Agent Quickstart: examples/agent-quickstart.ipynb
+          - Colab Quickstart: examples/colab-quickstart.ipynb
           - LLM Providers: examples/llm-providers.ipynb
           - AWS Bedrock: examples/aws-bedrock.ipynb
           - Google LLMs: examples/google-llms.ipynb

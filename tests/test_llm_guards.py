@@ -127,6 +127,15 @@ def test_query_prompt_names_qlike_in_variance():
     assert "eval_df holds QLIKE (lower is better), not MASE" in seen["prompt"]
 
 
+def test_query_sees_the_model_confidence_set():
+    # Gemini said the MCS was not computed and invented its numbers: the
+    # comparison note (Diebold-Mariano, MCS) was not in the query context.
+    tc = _variance_run()
+    assert "MCS" in tc.compare_note
+    _, seen = _ask(tc, ["The MCS keeps GARCH."])
+    assert tc.compare_note in seen["prompt"]
+
+
 def test_query_answer_with_an_invented_number_is_fixed():
     tc = _variance_run()
     answer, seen = _ask(tc, ["GARCH is best. EWMA has a QLIKE of 0.8250."])

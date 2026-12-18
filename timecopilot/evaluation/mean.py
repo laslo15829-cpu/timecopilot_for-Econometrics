@@ -6,6 +6,7 @@ from functools import partial
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 from utilsforecast.evaluation import evaluate
 from utilsforecast.losses import mase
 
@@ -421,8 +422,41 @@ def _series_anomalies(model, series, freq: str, h: int, level: int, first: int):
                 raise
 
 
+MIN_ERRORS_PER_STEP = 5
+
+
+def _calibrated_bounds(cv: pd.DataFrame, alias: str, level: int) -> pd.DataFrame:
+    """Bounds at `level` from the out-of-sample errors actually observed, not
+    from the model's own interval (often far too narrow: 43 of 120 points of
+    AirPassengers fell outside the 95% interval of AutoCES).
+
+    Forecast ± z × the root mean square error of the same series at the same
+    step ahead (the method of upstream TimeCopilot), leaving out the point's own
+    error; over all the steps of the series when a step has fewer than
+    MIN_ERRORS_PER_STEP other errors.
+    """
+    cv = cv.copy()
+    error = cv["y"] - cv[alias]
+    step = cv.groupby(["unique_id", "cutoff"]).cumcount()
+    squared = error**2
+    by_step = squared.groupby([cv["unique_id"], step])
+    by_series = squared.groupby(cv["unique_id"])
+    # Leave the point's own error out, so an outlier cannot widen its own bound.
+    n_step = by_step.transform("size") - 1
+    n_series = by_series.transform("size") - 1
+    mean_square = ((by_step.transform("sum") - squared) / n_step).where(
+        n_step >= MIN_ERRORS_PER_STEP,
+        (by_series.transform("sum") - squared) / n_series,
+    )
+    rmse = np.sqrt(mean_square)
+    z = stats.norm.ppf(0.5 + level / 200)
+    cv[f"{alias}-lo-{level}"] = cv[alias] - z * rmse
+    cv[f"{alias}-hi-{level}"] = cv[alias] + z * rmse
+    return cv
+
+
 def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
-    """Values outside the model's own prediction interval at `level`, over
+    """Values outside the bounds at `level` (see _calibrated_bounds), over
     rolling windows of one season after the first two seasons of each series:
     each interval is forecast without the values it judges. An Auto model
     chooses its specification once, on those first seasons (a multivariate
@@ -455,7 +489,7 @@ def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
             parts.append(
                 _series_anomalies(model, series, dataset.freq, h, level, first)
             )
-    cv = pd.concat(parts, ignore_index=True)
+    cv = _calibrated_bounds(pd.concat(parts, ignore_index=True), model.alias, level)
     cv[f"{model.alias}-anomaly"] = (cv["y"] < cv[lo]) | (cv["y"] > cv[hi])
     return cv[
         [
@@ -472,7 +506,7 @@ def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
 
 
 def detect(dataset, model, level: int) -> tuple[pd.DataFrame, str]:
-    """Points outside the model's out-of-sample interval at `level`."""
+    """Points outside the out-of-sample bounds at `level` (see _calibrated_bounds)."""
     anomalies_df = _out_of_sample_anomalies(dataset, ready(dataset, model), level)
     alias = model.alias
     anomaly_count = anomalies_df[f"{alias}-anomaly"].sum()

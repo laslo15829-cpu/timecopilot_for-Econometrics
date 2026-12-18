@@ -66,19 +66,7 @@ tc = TimeCopilot(llm=llm)
 
 ## Google Colab
 
-```python
-!git clone https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git /content/tc
-%cd /content/tc
-!pip install -q -e .
-```
-
-Then restart the session (Runtime > Restart session) so that the new versions of the preinstalled packages are loaded. After a `git pull`, restart again: Python keeps the old modules in memory otherwise. In a notebook, `run_sync` needs a running event loop to be patched:
-
-```python
-import nest_asyncio
-
-nest_asyncio.apply()
-```
+See [Google Colab](colab.md): a ready notebook ([![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/examples/colab-quickstart.ipynb)) and the install cell for your own notebook.
 
 ## Running the tests
 

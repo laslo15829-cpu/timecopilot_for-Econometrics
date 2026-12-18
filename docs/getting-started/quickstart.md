@@ -3,6 +3,9 @@
 !!! info "Compute time"
     Each example below runs in seconds to a few minutes on a 4-core CPU, plus the latency of the LLM calls. The variance analysis is the longest: 8 to 12 minutes on Google Colab for about 20 years of daily returns. See [Compute time](../guide/compute-time.md).
 
+!!! warning "Before the examples"
+    Install the fork first (see [Installation](installation.md)). On Google Colab, a new session has nothing installed: open the [Colab quickstart notebook](colab.md), or run its install cell, then the examples in new cells after the restart. The examples use OpenAI and need `OPENAI_API_KEY`; for Gemini, replace the `llm=` argument as shown in [LLM providers](installation.md#llm-providers). On Colab, run `import nest_asyncio; nest_asyncio.apply()` once before the first call.
+
 ## The input data
 
 Every call takes a pandas `DataFrame` (or the path or URL of a CSV or Parquet file) in long format:

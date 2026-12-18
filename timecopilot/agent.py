@@ -1174,6 +1174,8 @@ class TimeCopilot:
                 [
                     _transform_features_to_text(self.features_df),
                     _transform_eval_to_text(self.eval_df, self.eval_forecasters),
+                    # Diebold-Mariano and MCS, so answers on them quote real results
+                    self.compare_note or "",
                     _transform_fcst_to_text(self.fcst_df),
                     _transform_anomalies_to_text(self.anomalies_df),
                 ]

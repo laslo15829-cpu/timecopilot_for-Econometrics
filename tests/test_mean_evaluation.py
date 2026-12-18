@@ -156,11 +156,20 @@ def test_after_choice_uses_only_the_last_window():
 
 def test_anomalies_are_out_of_sample_and_find_the_spike():
     ds = _dataset(144, spike=100)
-    anomalies, text = mean.detect(ds, AutoETS(), 99)
-    flagged = anomalies.loc[anomalies["AutoETS-anomaly"], "ds"]
-    assert pd.Timestamp("1957-05-01") in set(flagged)
+    # SeasonalNaive follows the season; AutoETS picks a non-seasonal spec on the
+    # first 24 points here, so its errors are wide and the bound rightly wider.
+    anomalies, text = mean.detect(ds, SeasonalNaive(), 99)
+    flagged = anomalies.loc[anomalies["SeasonalNaive-anomaly"], "ds"]
+    assert set(flagged) == {pd.Timestamp("1957-05-01")}
     assert (anomalies["ds"] > anomalies["cutoff"]).all()  # forecast, not fitted
     assert anomalies["ds"].min() > ds.df["ds"].iloc[23]  # after two seasons
+
+
+def test_anomaly_rate_stays_near_the_level():
+    # Bounds come from the observed out-of-sample errors, not the model's own
+    # interval: without a spike, about 5% of points at 95%, not a third.
+    anomalies, _ = mean.detect(_dataset(144), AutoETS(), 95)
+    assert anomalies["AutoETS-anomaly"].mean() < 0.15
 
 
 def test_ljung_box_lags_follow_the_textbook_rule():

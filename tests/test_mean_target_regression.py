@@ -12,6 +12,7 @@ deliberate decision: update the test (or the snapshot files in
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from pydantic_ai.messages import (
@@ -46,7 +47,7 @@ CV_MODELS = ["SeasonalNaive", "HistoricAverage"]
 SELECTED_MODEL = "HistoricAverage"  # lowest MASE on these series
 FEATURES = ["acf_features", "unitroot_kpss"]
 
-FINAL_OUTPUT = {
+FINAL_OUTPUT: dict[str, Any] = {
     "tsfeatures_analysis": "features",
     "selected_model": SELECTED_MODEL,
     "model_details": "details",
@@ -105,9 +106,8 @@ class ScriptedLLM:
                     # Recent pydantic-ai versions send an output validator's
                     # retry back as the return of the final_result call.
                     text = str(part.content)
-                if text is not None:
-                    if text not in self.retry_prompts:
-                        self.retry_prompts.append(text)
+                if text is not None and text not in self.retry_prompts:
+                    self.retry_prompts.append(text)
         step = len(self.tool_calls)
         if step < len(SCRIPT):
             name, args = SCRIPT[step]

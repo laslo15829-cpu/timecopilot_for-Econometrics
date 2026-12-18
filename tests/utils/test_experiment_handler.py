@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from functools import partial
 
 import pandas as pd
@@ -103,7 +104,9 @@ def sort_df(df: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
     return df.sort_values(cols).reset_index(drop=True)
 
 
-def response_agent_fn(payload: dict) -> ModelResponse:
+def response_agent_fn(
+    payload: dict,
+) -> Callable[[list[ModelMessage], AgentInfo], ModelResponse]:
     def _response_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         json_payload = json.dumps(payload)
         return ModelResponse(

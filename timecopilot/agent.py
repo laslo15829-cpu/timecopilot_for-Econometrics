@@ -3,7 +3,7 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -11,6 +11,7 @@ from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.agent import AgentRunResult
 from pydantic_ai.messages import SystemPromptPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model
+from pydantic_ai.result import StreamedRunResult
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -472,6 +473,30 @@ class ForecastAgentOutput(BaseModel):
             console.print(user_response)
 
         console.print("\n")
+
+
+if TYPE_CHECKING:
+
+    class AnalysisResult(AgentRunResult[ForecastAgentOutput]):
+        """What `analyze` and `forecast` return: pydantic-ai's AgentRunResult
+        with the tables of the run and the report attached by `_finish`.
+        A name for the type checker only: at run time it is AgentRunResult."""
+
+        # Never None: the output validator (validate_best_model) refuses an
+        # answer until cross_validation_tool and forecast_tool have run.
+        fcst_df: pd.DataFrame
+        eval_df: pd.DataFrame
+        # None when the LLM did not call the tool that sets them.
+        features_df: pd.DataFrame | None
+        anomalies_df: pd.DataFrame | None
+        cv_df: pd.DataFrame | None
+        fits: Any
+        compare_note: str | None
+        forecast_note: str | None
+        report: str
+
+else:
+    AnalysisResult = AgentRunResult
 
 
 def _transform_time_series_to_text(df: pd.DataFrame) -> str:
@@ -1446,10 +1471,12 @@ class TimeCopilot:
         self._reset_run_state()
         return query
 
-    def _finish(self, result):
+    def _finish(self, run: AgentRunResult[ForecastAgentOutput]) -> AnalysisResult:
         """Attach the tables of the run, replace the LLM's free text with
         factual text built from the numbers (see the target's factual_text),
         and attach the target's markdown report (result.report)."""
+        # The same object, typed with the attributes set below.
+        result = cast(AnalysisResult, run)
         for name in self._RUN_STATE:
             if name != "eval_forecasters":
                 setattr(result, name, getattr(self, name, None))
@@ -1480,7 +1507,7 @@ class TimeCopilot:
             or self._last_forecast_params.get("freq") != freq
         )
 
-    def _get_maybe_rerun_agent(self, query: str) -> tuple[Agent, str]:
+    def _get_maybe_rerun_agent(self, query: str) -> tuple[Agent[None, bool], str]:
         context_parts = []
         if hasattr(self, "conversation_history") and self.conversation_history:
             recent_context = self.conversation_history[-3:]  # Last 3 exchanges
@@ -1650,7 +1677,7 @@ class TimeCopilot:
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+    ) -> AnalysisResult:
         """Generate forecast and anomaly analysis.
 
         Args:
@@ -1719,7 +1746,7 @@ class TimeCopilot:
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+    ) -> AnalysisResult:
         """Generate forecast and analysis.
 
         .. deprecated:: 0.1.0
@@ -1871,7 +1898,9 @@ class AsyncTimeCopilot(TimeCopilot):
         """
         super().__init__(**kwargs)
 
-    async def _maybe_rerun(self, query: str) -> bool:  # type: ignore
+    # The async subclass turns the sync methods into coroutines: an
+    # intended incompatible override (same names, awaited by the caller).
+    async def _maybe_rerun(self, query: str) -> bool:  # type: ignore[override]
         if not query:
             return False
 
@@ -1879,7 +1908,7 @@ class AsyncTimeCopilot(TimeCopilot):
         result = await decision_agent.run(decision_prompt)
         return result.output
 
-    async def analyze(
+    async def analyze(  # type: ignore[override]
         self,
         df: pd.DataFrame | str | Path,
         h: int | None = None,
@@ -1888,7 +1917,7 @@ class AsyncTimeCopilot(TimeCopilot):
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+    ) -> AnalysisResult:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
         or visualization.
@@ -1959,7 +1988,7 @@ class AsyncTimeCopilot(TimeCopilot):
         )
         return self._finish(result)
 
-    async def forecast(
+    async def forecast(  # type: ignore[override]
         self,
         df: pd.DataFrame | str | Path,
         h: int | None = None,
@@ -1968,7 +1997,7 @@ class AsyncTimeCopilot(TimeCopilot):
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+    ) -> AnalysisResult:
         """
         Asynchronously generate forecast and analysis for the provided
         time series data.
@@ -2026,7 +2055,7 @@ class AsyncTimeCopilot(TimeCopilot):
     async def query_stream(
         self,
         query: str,
-    ) -> AsyncGenerator[AgentRunResult[str], None]:
+    ) -> AsyncGenerator[StreamedRunResult[ExperimentDataset, str], None]:
         # fmt: off
         """
         Asynchronously stream the agent's answer to a follow-up question.
@@ -2099,7 +2128,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 {"user": query, "assistant": "[Streaming response - see above]"}
             )
 
-    async def query(
+    async def query(  # type: ignore[override]
         self,
         query: str,
     ) -> AgentRunResult[str]:

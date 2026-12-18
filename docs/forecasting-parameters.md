@@ -1,136 +1,97 @@
-This section describes how [`TimeCopilot`][timecopilot.agent.TimeCopilot] determines the three core forecasting parameters: `freq`, `h`, and `seasonality` when you call
-[`TimeCopilot.forecast(...)`][timecopilot.agent.TimeCopilot.forecast].  
+# Parameters
 
-You can:
+This page lists every parameter of [`TimeCopilot`][timecopilot.agent.TimeCopilot], of its methods [`analyze`][timecopilot.agent.TimeCopilot.analyze] (and its alias `forecast`) and [`estimate`][timecopilot.agent.TimeCopilot.estimate], and how the agent fills the ones you leave out.
 
-- let the assistant infer everything automatically (recommended for a quick
-  start),
-- provide the values in plain-English inside the `query`, or
-- override them explicitly with keyword arguments.
-
-### What do these terms mean?
-
-* **`freq`**: the pandas frequency string that describes the spacing of your
-  timestamps (`"H"` for hourly, `"D"` for daily, `"MS"` for monthly-start,
-  etc.).  It tells the models how many observations occur in one unit of
-  *seasonality*.
-* **`seasonality`**: the length of the dominant seasonal cycle expressed in
-  number of `freq` periods (24 for hourly data with a daily cycle, 12 for
-  monthly‐start data with a yearly cycle, …).  See
-  [`get_seasonality`][timecopilot.models.utils.forecaster.get_seasonality] for the default mapping.
-* **`h` (horizon)**: how many future periods you want to forecast.
-
-!!! tip "Pandas available frequencies"
-    You can see [here](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases) the complete list of available frequencies.  
-
-With these concepts in mind, let's see how [`TimeCopilot`][timecopilot.agent.TimeCopilot] chooses their values.
-
-## Where do the parameters come from?
-
-`TimeCopilot` follows these precedence rules:
-
-1. **Natural-language query wins.**
-   If the query text mentions any of the three parameters they are extracted by
-   an LLM agent and used first.
-2. **Explicit keyword arguments are next.**
-   Any argument you pass directly to `parse()` ( `freq=`, `h=`,
-   `seasonality=` ) fills the gaps left by the query.
-3. **Automatic inference is the fallback.**
-   If a value is still unknown it is inferred from the data frame:
-    * `freq`: [`maybe_infer_freq(df)`][timecopilot.models.utils.forecaster.maybe_infer_freq]
-    * `seasonality`: [`get_seasonality(freq)`][timecopilot.models.utils.forecaster.get_seasonality]
-    * `h`: `2 * seasonality`
-
-!!! tip "Summary"
-    Text -> kwargs -> automatic inference (from your data, `df`)
-
-## Passing parameters in a natural-language query
-
-Sometimes it's easier to embed the settings directly in your query:
+## The constructor
 
 ```python
-import pandas as pd
-from timecopilot.agent import TimeCopilot
+from timecopilot import TimeCopilot
 
-df = pd.read_csv("https://timecopilot.s3.amazonaws.com/public/data/air_passengers.csv")
-query = """
-  Which months will have peak passenger traffic in the next 24 months? 
-  use 12 as seasonality and MS as freq
-""" 
-
-tc = TimeCopilot(llm="gpt-5-mini", retries=3)
-
-# Passing `None` simply uses the defaults; they are shown
-# here for clarity but can be omitted.
-result = tc.forecast(
-    df=df,
-    query=query,
-    freq=None,          # default, infer from query/df
-    h=None,             # default, infer from query/df
-    seasonality=None,   # default, infer from query/df
+tc = TimeCopilot(
+    llm="openai:gpt-4o-mini",  # any pydantic-ai model that can call tools
+    forecasters=None,          # None: DEFAULT_MODELS + DEFAULT_VARIANCE_MODELS
+    time_budget=None,          # None: the target's default
+    retries=3,                 # passed to the pydantic-ai agents
 )
-
-print(result.output.user_query_response)
-# Based on the forecast, peak passenger traffic 
-# in the next 24 months is expected to occur in the months of July and August 
-# both in 1961 and 1962.
 ```
 
-??? note "How does the inference happen?"
-    Under the hood the LLM receives a system prompt like:
+| Parameter | Meaning |
+|---|---|
+| `llm` | the LLM, as `"provider:model"` or a pydantic-ai `Model` |
+| `forecasters` | the model zoo. Each model goes to every target listed in its `supported_targets`; the baseline of a target (SeasonalNaive, EWMA) is added when missing. sktime forecasters are wrapped by `SKTimeAdapter` |
+| `time_budget` | seconds allowed **on top of** the models that are always compared, which run in full: the optional models (machine learning, neural, foundation) and the VaR backtest stop in time, and the skipped models are named in the result. `None`: the target's default (7 minutes for the variance, no limit for the mean); `float("inf")`: no limit |
+| other keyword arguments | passed to the pydantic-ai agents (for example `retries`) |
 
-    > "Extract the following fields if they appear in the user text…"
-
-    …and returns a JSON tool call that is validated against the
-    `DatasetParams` schema.
-
-
-## Supplying the parameters programmatically (skip the LLM)
-
-If you already know the values you can skip the LLM entirely:
+## `analyze` (and `forecast`)
 
 ```python
-result = tc.forecast(
-    df=df,
-    freq="MS",     # monthly-start
-    h=12,           # one year ahead
-    seasonality=12, # yearly
-    query=None,     # no natural-language query
+result = tc.analyze(
+    df,                # DataFrame, or path/URL of a CSV or Parquet file
+    h=None,            # horizon, in periods of freq
+    freq=None,         # pandas frequency ("MS", "D", "B", "h", "QS"...)
+    seasonality=None,  # length of the seasonal cycle, in periods
+    query=None,        # question or instructions in natural language
+    target=None,       # "mean" or "variance"
+    X_df=None,         # future values of the exogenous columns
 )
-print(result.output)
 ```
 
-Because every field is supplied, no inference or LLM call happens.
+`forecast` takes the same arguments and calls `analyze`; it is kept for compatibility with upstream TimeCopilot.
 
-## Mixed approach (query + kwargs)
+### `freq`, `seasonality` and `h`
 
-You can combine both techniques. The parser fills the *missing* fields from the
-kwargs or, if still empty, infers them:
+* **`freq`**: the pandas frequency of the dates (`"h"` hourly, `"D"` daily, `"B"` business days, `"W"` weekly, `"MS"` monthly start, `"QS"` quarterly start, `"YS"` yearly start…). See the [pandas offset aliases](https://pandas.pydata.org/docs/user_guide/timeseries.html#offset-aliases).
+* **`seasonality`**: the length of the dominant cycle in periods of `freq` (12 for monthly data, 7 for daily data, 24 for hourly data…). See [`get_seasonality`][timecopilot.models.utils.forecaster.get_seasonality].
+* **`h`**: how many periods to forecast.
+
+The values are taken in this order:
+
+1. **The query.** When `query` mentions a horizon, a frequency or a season length, a small LLM call extracts them (validated against the `DatasetParams` schema).
+2. **The keyword arguments** fill what the query did not give.
+3. **Inference from the data**: `freq` by [`maybe_infer_freq`][timecopilot.models.utils.forecaster.maybe_infer_freq], `seasonality` by `get_seasonality(freq)`, and `h = 2 * seasonality`.
+
+!!! warning "Daily returns"
+    Trading days have holidays, so pandas cannot infer their frequency: pass `freq="B"`.
+
+When `freq`, `h` and `seasonality` are all given and there is no query, the parameters need no LLM call (the analysis itself still uses the agent).
+
+### `target`
+
+| Value | Forecasts | `y` holds |
+|---|---|---|
+| `"mean"` | the level of the series | levels |
+| `"variance"` | the conditional variance, with sigma, the 99% VaR and ES | returns |
+
+When `target` is `None`, the target is read from the query: first its words (volatility, variance, GARCH, value at risk, expected shortfall, VaR) by a fixed rule, then the LLM's reading of the query, else `"mean"`. When two readings disagree, the first one wins (the argument, then the words, then the LLM), a warning names the conflict, and the report starts with it. See [Targets](guide/targets.md).
+
+### `query`
+
+A question or instructions in natural language. It can set `freq`, `h` and `seasonality` (see above), name the target, ask for optional models, and its answer goes to `result.output.user_query_response`. Numbers in the answer must come from the tools: other numbers are sent back to the LLM, then removed.
+
+### `X_df`
+
+The values of the exogenous columns of `df` over the `h` forecast periods, when they are known in advance (calendar effects, planned prices, scenarios). One row per series and future date, with `unique_id`, `ds` and every exogenous column. Without `X_df`, each exogenous column is lagged by `h` periods, so that its forecast-period values are known. See [Exogenous regressors](guide/exogenous.md).
+
+## `estimate`
 
 ```python
-query = "Which months will have peak passenger traffic in the next 24 months?"
-result = tc.forecast(
-    df=df,
-    freq="MS",       # explicit override
-    h=None,           # default, pulled from query (24)
-    seasonality=None, # default, inferred as 12
-    query=query,
+est = tc.estimate(
+    df,             # as for analyze; extra columns are regressors, used as they are (not lagged)
+    target=None,    # "mean" (default) or "variance"
+    freq=None,      # inferred from the data if None
+    h=None,         # horizon the Auto machine learning models tune on (default 1)
+    models=None,    # aliases of the models to estimate (default: all the target's models)
+    design=None,    # Design(...): roles of the columns for the causal estimators
 )
-print(result.output.user_query_response)
 ```
 
-## Choosing sensible defaults
+An unknown alias in `models` raises `ValueError`. For the variance, only the models that are always compared are estimated by default (the optional ones give no standard errors). See [Estimation](guide/estimation.md) and [Causal and panel estimators](guide/causal.md).
 
-When you let [`TimeCopilot`][timecopilot.agent.TimeCopilot] infer the parameters:
+## `query`
 
-* `freq` should be either present in the query **or** directly deducible from
-your `ds` column (regular timestamps with no gaps).
-* `seasonality` defaults to the conventional period for the frequency
-  (e.g. 7 for daily, 12 for monthly). Override it if your data behaves
-differently.
-* `h` defaults to twice the seasonal period—large enough for
-  meaningful evaluation while staying quick to compute.
+```python
+answer = tc.query("Which model has the lowest MASE?")
+print(answer.output)
+```
 
-!!! note
-    These defaults aim to keep the *first run* friction-free. Fine-tune them
-    as soon as you have more insight into your particular dataset. 
+Ask after `analyze`; `ValueError` otherwise. The last five exchanges are kept as context (`tc.clear_conversation_history()` clears them). `AsyncTimeCopilot` has the same methods as coroutines, plus `query_stream`.

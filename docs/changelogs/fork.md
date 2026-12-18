@@ -1,0 +1,68 @@
+# Changes in this fork
+
+What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 829a129), in the order the pull requests were merged into `main`. The package version number is still upstream's (0.0.43).
+
+## PR 2 to PR 4: the variance target (2026-12-09)
+
+- `supported_targets` class tag on every model; the targets `"mean"` and `"variance"`.
+- `VolatilityForecaster` base class; `GARCH`, `EWMA` and `AutoGARCH` (arch).
+- QLIKE metric; `target=` on `analyze` and `forecast` (sync and async).
+
+## PR 5: variance output and model comparison (2026-12-09)
+
+- Sigma, 99% VaR and ES from the estimated innovation law (arch distributions).
+- Diebold-Mariano tests (dieboldmariano) and the Model Confidence Set (arch.bootstrap.MCS).
+- Diagnostics before modelling (ARCH-LM, Ljung-Box, ADF, KPSS, Jarque-Bera); VaR backtest with Kupiec (vartests) and Christoffersen tests.
+- The variance text fields are written by the code from the numbers.
+
+## PR 6: GARCH family and LLM guards (2026-12-10)
+
+- `GJRGARCH`, `TARCH`, `EGARCH`, `APARCH`, `FIGARCH`; `AutoGARCH` over 6 processes and 4 laws.
+- Guards against invented numbers: run state cleared between runs, the baseline always compared, the selection checked by the code, the number guard on the agent's and the question agent's answers.
+
+## PR 7: architecture (2026-12-10)
+
+- The evaluation layer `timecopilot/evaluation/` (`targets.py`, `mean.py`, `variance.py`, `measures.py`): one workflow for every target, the target choosing its components from `TARGETS`.
+- `VolatilityFit` as the whole contract between variance models and evaluation; one-day-ahead forecasts with daily re-estimation over a rolling window.
+
+## PR 8 and PR 9: variance models (2026-12-10)
+
+- `LogVarianceForecaster` (log(r²) envelope) and its statistical, machine learning, neural and foundation versions.
+- `HARCH`, `MIDASHyperbolic`, `RiskMetrics2006`, `ConstantVariance` (arch), `StochVol` (statsmodels).
+- Target read from the query; markdown report attached to the result; selection and backtest periods separated.
+- Every variance model a default candidate (`DEFAULT_VARIANCE_MODELS`).
+
+## PR 10: speed (2026-12-11)
+
+- `optional` tag: the arch and statistical models are always compared; machine learning, neural and foundation models are added by the LLM within `time_budget`.
+- Auto machine learning models: one hyperparameter search, then a re-estimation every 20 days; neural models with early stopping.
+- Auto models keep a constant specification (chosen once, coefficients re-estimated).
+- Leak of the RiskMetrics2006 backcast fixed.
+
+## PR 11: econometrics (2026-12-12)
+
+- Target detection with a warning on conflicts; inference (standard errors, p-values) in `VolatilityFit`.
+- The mean target at the level of the variance: rolling cross-validation, MASE, DM, MCS, out-of-sample anomalies, report written by the code.
+- `ARGARCH`, `HARGARCH`, `GARCHInMean`.
+- Exogenous regressors end to end (`X_df` or lag by `h`); `SARIMAX`, `ARDL`, `UnobservedComponentsX`; `VAR`, `VECM`, `VARMA`, `DynamicFactor`; Granger tests.
+- `TimeCopilot.estimate` (no LLM), the `exogenous` tag and the Toda-Yamamoto test (PR 11b).
+
+## PR 12: residual analysis and causal estimators (2026-12-12)
+
+- `Residuals` contract; residual tests of every fit; forecast-error tests (bias, Mincer-Zarnowitz; calibration for the variance).
+- Input tests: unit roots (arch), Bai-Perron breaks (ruptures), VIF, Johansen.
+- `EstimationResult.academic_table()`, `plot()`, `plot_residuals()`; robust p-values; ARDL long-run multipliers.
+- `Design`; `PanelFE`, `IV2SLS`, `OLSX` (marginal effects), `DoubleMLPLR` (sensitivity), `LinearDMLCATE`.
+- Label guard (variance quantities); VaR backtest always at 99%.
+
+## PR 14: notes (2026-12-12)
+
+- `TargetSpec.mislabelled`; the identifying `assumption` tag; parameters at a bound (`VolatilityFit.at_bound`); AutoETS inference text.
+
+## PR 15: preprocessing (2026-12-12)
+
+- Mean model tiers (always compared and optional) and `result.plot()` for both targets.
+- `BoxCox` wrapper (Guerrero's lambda, coreforecast) and `MSTL`; `requires_positive` and `seasonal_only` tags.
+- Missing dates and values for the mean only (`Interpolated`, `fill_missing`, `fill_gaps`); returns never filled.
+- The report's Preprocessing section.
+- Anomaly windows on short annual series; Prophet intervals restored.

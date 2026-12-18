@@ -1,64 +1,55 @@
+# Contributing
+
 Your contributions are highly appreciated!
 
-## Prerequisites 
-Before proceeding, ensure the following tools and credentials are set up:
+## Rules of this fork
+
+Every contribution follows these rules:
+
+- **Standard methods only.** Use only models and tests that are standard in academic or market econometrics, from maintained Python packages (statsmodels, arch, linearmodels, ivmodels, marginaleffects, DoubleML, EconML, ruptures…). Do not hand-write an estimator or a test that a package provides.
+- **No R**, and no rpy2.
+- **No hard-coded values or dates.** Name every constant and give its source (a textbook rule, a package default, a paper).
+- **English only** in the package: code, messages, docstrings and tests.
+- **The code writes the numbers.** Anything shown to the user (scores, tests, coefficients, report) is computed by the code; the LLM must not be the source of a number.
+- **No leakage.** Specifications, transformations and diagnostics use only the data before each evaluation window.
+- **Auto models keep a constant specification**: chosen once on the training history, then only the coefficients are re-estimated.
+- **State the compute time** of a new feature or guide, and give a plot of each case in example scripts.
+- Nothing is merged into `main` without the maintainer's explicit approval.
+
+## Prerequisites
 
 - Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
-- Install [pre-commit](https://pre-commit.com/#install).
-
-!!! tip "Tip"
-    Once `uv` is installed, you can easily install `pre-commit` by running:
-        ```
-        uv tool install pre-commit
-        ```
-
-- Set up `pre-commit` hook:
-    ```
-    pre-commit install --install-hooks
-    ```
-- Generate an OpenAI API Key:
-    1. Create an [openai](https://auth.openai.com/log-in) account.
-    2. Visit the [API key](https://platform.openai.com/api-keys) page.
-    3. Generate a new secret key.  
-    You'll need this key in the setup section below. 
+- Install [pre-commit](https://pre-commit.com/#install) (`uv tool install pre-commit`), then `pre-commit install --install-hooks`.
+- For the agent tests and examples, a key for an LLM provider (for example `OPENAI_API_KEY` or `GOOGLE_API_KEY`). The tests that need one are marked `live` and skipped without it.
 
 ## Installation and Setup
-To run timecopilot in your local environment:
 
-1. Fork and clone the repository:
-    ```
-    git clone git@github.com:<your username>/timecopilot.git
-    ```
-2. Navigate into the project folder:
-    ```
-    cd timecopilot
-    ```
-3. Install the required dependencies for local development:
-    ```
-    uv sync --frozen --all-extras --all-packages --group docs
-    ```
-4. Export your OpenAI API key as an environment variable:
-    ```
-    export OPENAI_API_KEY="<your-new-secret-key>"
-    ```
-5. Test timecopilot with a sample forecast:
-    ```
-    uvx timecopilot forecast https://otexts.com/fpppy/data/AirPassengers.csv
-    ```
+```bash
+git clone https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git
+cd timecopilot_for-Econometrics
+uv sync --frozen --all-extras --all-packages --group docs
+```
 
-✅ You're ready to start contributing! 
+Test under **Python 3.13**, the version of Google Colab:
+
+```bash
+UV_PROJECT_ENVIRONMENT=.venv313 uv sync --python 3.13 --frozen
+```
 
 ## Running Tests
 
-To run tests, run:
-
 ```bash
-uv run pytest
+uv run pytest                      # default selection (see pyproject.toml)
+uv run pytest -o addopts="" -n 4 tests/test_estimate.py   # one file, 4 workers
 ```
+
+The default `addopts` exclude the markers `docs`, `live`, `gift_eval` and `distributed`. Tests that download foundation models need network access to Hugging Face.
+
+For a change, run at least: `ruff check` and `ruff format --check`, the tests of the piece you changed, and the test file it touches most. When a shared list, prompt or output schema changes (`DEFAULT_MODELS`, `DEFAULT_VARIANCE_MODELS`, the agent's prompts, `ForecastAgentOutput`), also run `tests/test_mean_target_regression.py` (it freezes the tools and the output schema) and `tests/test_architecture.py` (it checks the layering of the agent, the evaluation layer and the models).
 
 ## Documentation Changes
 
-The docs are built with [Zensical](https://zensical.org) (Python 3.11 or newer; the library itself supports 3.10, but the docs tooling is skipped there), which reads the site configuration and navigation from [`mkdocs.yml`](https://github.com/TimeCopilot/timecopilot/blob/main/mkdocs.yml). To preview them locally with live reload, run:
+The docs are built with [Zensical](https://zensical.org) (Python 3.11 or newer; the library itself supports 3.10, but the docs tooling is skipped there), which reads the site configuration and navigation from [`mkdocs.yml`](https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/mkdocs.yml). To preview them locally with live reload, run:
 
 ```bash
 make serve-docs
@@ -75,9 +66,8 @@ Zensical does not render Jupyter notebooks yet, so example pages under `docs/exa
 
 ### Documentation Notes
 
-- Each pull request is tested to ensure it can successfully build the documentation, preventing potential errors.
-- Merging into the main branch triggers a deployment of a documentation preview, accessible at [preview-docs.timecopilot.dev](https://preview-docs.timecopilot.dev/timecopilot/).
-- When a new version of the library is released, the documentation is deployed to [docs.timecopilot.dev](https://docs.timecopilot.dev/timecopilot/).
+- The upstream deployment (preview-docs.timecopilot.dev and docs.timecopilot.dev, through the TimeCopilot/docs repository) publishes upstream TimeCopilot only; this fork's documentation is read on GitHub or built locally.
+- Every guide states its compute time at the top, and every number quoted in the documentation comes from a run of the code (say which data and machine).
 
 ### File Naming Convention
 
@@ -89,13 +79,13 @@ For further reference, see the [Google Developer Documentation Style Guide on fi
 
 In order for new models and adapters to show up in TimeCopilot's documentation properly there are a couple steps to take:
 
-- Add the model/adapter in its own file or the appropriate file in `docs/api/models` or the appropriate subdirectory. For adapters, it may also be good to create an example notebook in `docs/examples` and add it to the appropriate subsection under **Examples** in [mkdocs.yml](https://github.com/TimeCopilot/timecopilot/blob/main/mkdocs.yml) (e.g. Foundation Models → Family Guides, Integrations, Agent and LLMs).
-    - when creating a new file in `docs/api/models` for this step, add that file in the API Reference section of [mkdocs.yml](https://github.com/TimeCopilot/timecopilot/blob/main/mkdocs.yml)
+- Add the model to the [Model hub](model-hub.md) table of its family, with its target and tags, and to its file in `docs/api/models` or the appropriate subdirectory. For adapters, it may also be good to create an example notebook in `docs/examples` and add it to the appropriate subsection under **Examples** in [mkdocs.yml](https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/mkdocs.yml) (e.g. Foundation Models → Family Guides, Integrations, Agent and LLMs).
+    - when creating a new file in `docs/api/models` for this step, add that file in the API Reference section of [mkdocs.yml](https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/mkdocs.yml)
 - A docstring should be present for the new model/adapter with an example in the `forecast()` method in a similar style to the [TimeCopilot agent query method](https://timecopilot.dev/api/agent/#timecopilot.agent.TimeCopilot.query). Note: when adding an adapter with its own dependencies you may need to add those dependencies as dev dependencies with `uv add new_dep --group dev`.
 
-## Adding New Datasets
+## Datasets
 
-The datasets utilized in our documentation are hosted on AWS at `https://timecopilot.s3.amazonaws.com/public/data/`. If you wish to contribute additional datasets for your changes, please contact [@AzulGarza](http://github.com/AzulGarza) for guidance.
+Prefer the datasets bundled with the packages (statsmodels `macrodata`, `grunfeld`, `nile`; arch `sp500`): they work offline and in tests. Upstream examples use datasets hosted at `https://timecopilot.s3.amazonaws.com/public/data/`.
 
 ## Forked Dependencies
 

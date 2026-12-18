@@ -660,13 +660,24 @@ def _is_sktime_forecaster(obj: object) -> bool:
 
 class TimeCopilot:
     """
-    TimeCopilot: An AI agent for comprehensive time series analysis.
+    TimeCopilot: an LLM agent that forecasts and explains time series, with
+    every number computed by the code.
 
-    Supports multiple analysis workflows:
-    - Forecasting: Predict future values
-    - Anomaly Detection: Identify outliers and unusual patterns
-    - Visualization: Generate plots and charts
-    - Combined: Multiple analysis types together
+    - `analyze` (alias `forecast`): compares the models of a target, forecasts
+      with the best one and detects anomalies. `target="mean"` forecasts the
+      level of the series (MASE, SeasonalNaive baseline); `target="variance"`
+      forecasts the conditional variance of returns, with sigma, the 99% VaR
+      and ES and their backtest (QLIKE, EWMA baseline). The result carries
+      the tables, a markdown `report` and `plot()`.
+    - `query`: follow-up questions on the last analysis; sentences that quote
+      numbers no tool returned are removed.
+    - `estimate`: each model estimated on all the data, without forecast
+      evaluation and without calling the LLM (coefficients, standard errors,
+      p-values, fit statistics, residual and input tests).
+
+    What depends on the target is read from `TARGETS`
+    (timecopilot.evaluation.targets); the models declare their targets and
+    abilities with class tags (see timecopilot.models.utils.forecaster).
     """
 
     # Tool organization by workflow

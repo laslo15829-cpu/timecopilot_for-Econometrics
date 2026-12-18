@@ -1,47 +1,114 @@
-# Time Series Model Hub
+# Model hub
 
+All the models of TimeCopilot for Econometrics, by family. One zoo serves both targets: each model declares the targets it supports (`supported_targets`) and what it can do with class tags, which the evaluation reads (see [Architecture](guide/architecture.md#forecaster-tags)).
 
-TimeCopilot provides a unified API for time series forecasting, integrating foundation models, classical statistical models, machine learning, and neural network families of models. This approach lets you experiment, benchmark, and deploy a wide range of forecasting models with minimal code changes, so you can choose the best tool for your data and use case.
+## How the models are used
 
-Here you'll find all the time series forecasting models available in TimeCopilot, organized by family. Click on any model name to jump to its detailed API documentation.
+| Column | Meaning |
+|---|---|
+| **Default** | in `DEFAULT_MODELS` (mean) or `DEFAULT_VARIANCE_MODELS` (variance), the zoo of `TimeCopilot()` |
+| **Always compared** | not `optional`: compared in every analysis of its target, whatever the LLM asks |
+| **Optional** | compared only when the LLM (or the query) names it, within `time_budget` |
+| **Estimate only** | `forecasts=False`: runs in `TimeCopilot.estimate`, never in the forecast comparison |
 
-!!! note "Foundation model implementations"
-    Foundation model implementations live in the [`foundationforecast`](https://pypi.org/project/foundationforecast/) package on PyPI. TimeCopilot re-exports them at `timecopilot.models.foundation.*` for backward compatibility. Model docstrings are maintained in the [foundationforecast](https://github.com/TimeCopilot/foundationforecast) repository.
+A model is left out of a comparison, with a note in the report, when it cannot run on the data: models tagged `requires_positive` on a series with zeros or negative values, models tagged `seasonal_only` on a series without season, `multivariate` models without at least two series observed on the same dates.
 
-!!! note "Family example notebooks"
-    Walkthrough notebooks for families of foundation models [here](examples/index.md#foundation-models).
+Every model can also be used without the agent, through [`TimeCopilotForecaster`][timecopilot.forecaster.TimeCopilotForecaster] or its own `forecast`, `cross_validation` and `estimate` methods:
 
-!!! tip "Forecast multiple models using a unified API"
+```python
+import pandas as pd
+from timecopilot.forecaster import TimeCopilotForecaster
+from timecopilot.models.econometrics import ARDL, SARIMAX
+from timecopilot.models.stats import AutoARIMA, SeasonalNaive
 
-    With the [TimeCopilotForecaster][timecopilot.forecaster.TimeCopilotForecaster] class, you can generate and cross-validate forecasts using a unified API. Here's an example:
-
-    ```python
-    import pandas as pd
-    from timecopilot.forecaster import TimeCopilotForecaster
-    from timecopilot.models.prophet import Prophet
-    from timecopilot.models.stats import AutoARIMA, SeasonalNaive
-    from timecopilot.models.foundation.toto import Toto
-
-    df = pd.read_csv(
-        "https://timecopilot.s3.amazonaws.com/public/data/air_passengers.csv",
-        parse_dates=["ds"],
-    )
-    tcf = TimeCopilotForecaster(
-        models=[
-            AutoARIMA(),
-            SeasonalNaive(),
-            Prophet(),
-            Toto(context_length=256),
-        ]
-    )
-
-    fcst_df = tcf.forecast(df=df, h=12)
-    cv_df = tcf.cross_validation(df=df, h=12)
-    ```
+df = pd.read_csv(
+    "https://timecopilot.s3.amazonaws.com/public/data/air_passengers.csv",
+    parse_dates=["ds"],
+)
+tcf = TimeCopilotForecaster(models=[AutoARIMA(), SeasonalNaive(), SARIMAX(), ARDL()])
+fcst_df = tcf.forecast(df=df, h=12, level=[95])
+cv_df = tcf.cross_validation(df=df, h=12, n_windows=4)
+```
 
 ---
 
-## Foundation Models
+## Mean target
+
+### Statistical models (statsforecast)
+
+All default and always compared. The Auto models choose their specification once, on the history before the first evaluation window, then only re-estimate their coefficients (`selects_specification`).
+
+| Model | What it is | Tags |
+|---|---|---|
+| [ADIDA](api/models/stats.md#timecopilot.models.stats.ADIDA) | aggregate-disaggregate intermittent demand | |
+| [AutoARIMA](api/models/stats.md#timecopilot.models.stats.AutoARIMA) | ARIMA, order by Hyndman-Khandakar | `exogenous`, `selects_specification` |
+| [AutoCES](api/models/stats.md#timecopilot.models.stats.AutoCES) | complex exponential smoothing | `selects_specification` |
+| [AutoETS](api/models/stats.md#timecopilot.models.stats.AutoETS) | exponential smoothing state space, chosen by AICc | `selects_specification` |
+| [CrostonClassic](api/models/stats.md#timecopilot.models.stats.CrostonClassic) | Croston's intermittent demand method | |
+| [DynamicOptimizedTheta](api/models/stats.md#timecopilot.models.stats.DynamicOptimizedTheta) | optimised Theta method | |
+| [HistoricAverage](api/models/stats.md#timecopilot.models.stats.HistoricAverage) | mean of the history | |
+| [IMAPA](api/models/stats.md#timecopilot.models.stats.IMAPA) | intermittent multiple aggregation | |
+| [SeasonalNaive](api/models/stats.md#timecopilot.models.stats.SeasonalNaive) | last season repeated; **baseline of the mean** | |
+| [Theta](api/models/stats.md#timecopilot.models.stats.Theta) | Theta method | |
+| [ZeroModel](api/models/stats.md#timecopilot.models.stats.ZeroModel) | forecasts zero | |
+| [Prophet](api/models/prophet.md#timecopilot.models.prophet.Prophet) | additive trend and seasonality (Meta's Prophet) | |
+
+### Preprocessing learned in each fit
+
+Default and always compared where they apply. Each transformation is learned on the data of each fit only, and undone on the forecasts. See [Preprocessing](guide/preprocessing.md).
+
+| Model | What it is | Tags |
+|---|---|---|
+| [MSTL](api/models/stats.md#timecopilot.models.stats.MSTL) | STL seasonal adjustment (statsforecast MSTL), then AutoETS on the adjusted series | `seasonal_only` |
+| [BoxCox(AutoARIMA)](api/preprocessing.md#timecopilot.models.utils.preprocessing.BoxCox), alias `AutoARIMABoxCox` | AutoARIMA on the Box-Cox transform, lambda by Guerrero's method (coreforecast) | `requires_positive` |
+| BoxCox(AutoETS), alias `AutoETSBoxCox` | idem with AutoETS | `requires_positive` |
+| BoxCox(Theta), alias `ThetaBoxCox` | idem with Theta | `requires_positive` |
+| [Interpolated(model)](api/preprocessing.md#timecopilot.models.utils.preprocessing.Interpolated) | wraps a model of one series when `y` has missing values (added automatically) | |
+
+### Econometric models of one series (statsmodels)
+
+Default and always compared. They take exogenous regressors, give coefficients with standard errors and p-values, and the report shows them in "Estimated model". See [Exogenous regressors](guide/exogenous.md).
+
+| Model | What it is | Specification chosen once by |
+|---|---|---|
+| [SARIMAX](api/models/econometrics.md#timecopilot.models.econometrics.SARIMAX) | regression with seasonal ARIMA errors, maximum likelihood | AutoARIMA (Hyndman-Khandakar), with the regressors |
+| [ARDL](api/models/econometrics.md#timecopilot.models.econometrics.ARDL) | autoregressive distributed lags; long-run multipliers by `UECM.from_ardl` | BIC (`ardl_select_order`) up to Schwert's maximum lag |
+| [UnobservedComponentsX](api/models/econometrics.md#timecopilot.models.econometrics.UnobservedComponentsX) | Harvey's basic structural model: local linear trend, stochastic seasonal, regressors | fixed specification |
+
+### Multivariate models (statsmodels)
+
+Default and always compared when the data hold at least two series observed on the same dates: the series are modelled jointly. See [Multivariate models](guide/multivariate.md).
+
+| Model | What it is | Specification chosen once by |
+|---|---|---|
+| [VAR](api/models/econometrics.md#timecopilot.models.econometrics.VAR) | vector autoregression in levels (VARX with regressors) | AIC up to Schwert's maximum lag |
+| [VECM](api/models/econometrics.md#timecopilot.models.econometrics.VECM) | vector error correction | lags by AIC, rank by Johansen's trace test at 5% |
+| [DynamicFactor](api/models/econometrics.md#timecopilot.models.econometrics.DynamicFactor) | one common AR(1) factor on the standardized series | fixed specification |
+| [VARMA](api/models/econometrics.md#timecopilot.models.econometrics.VARMA) | VARMA(p, 1) by maximum likelihood (VARMAX). **Not default**: slow, often not identified | p by AIC |
+
+### Panel and causal estimators
+
+Default, **estimate only** (`forecasts=False`). Those tagged `needs_design` need `design=Design(...)`. See [Causal and panel estimators](guide/causal.md).
+
+| Model | What it is | Package |
+|---|---|---|
+| [PanelFE](api/models/panel.md#timecopilot.models.panel.PanelFE) | two-way fixed effects; clustered, Driscoll-Kraay and wild cluster bootstrap inference | linearmodels, wildboottest |
+| [IV2SLS](api/models/panel.md#timecopilot.models.panel.IV2SLS) | two-stage least squares with weak-instrument, endogeneity and over-identification tests | linearmodels, ivmodels |
+| [OLSX](api/models/panel.md#timecopilot.models.panel.OLSX) | OLS with interactions; AME, MEM and conditional slopes | statsmodels, marginaleffects |
+| [DoubleMLPLR](api/models/panel.md#timecopilot.models.panel.DoubleMLPLR) | double machine learning, partially linear model; sensitivity analysis | DoubleML |
+| [LinearDMLCATE](api/models/panel.md#timecopilot.models.panel.LinearDMLCATE) | heterogeneous effect along moderators | EconML |
+
+### Machine learning, neural and foundation models
+
+Optional: compared only when the LLM or the query names them. Not in `DEFAULT_MODELS`; pass them in `forecasters=` to make them available to the agent.
+
+**Machine learning** (mlforecast, hyperparameters searched with Optuna): [AutoCatboost](api/models/ml.md#timecopilot.models.ml.AutoCatboost), [AutoElasticNet](api/models/ml.md#timecopilot.models.ml.AutoElasticNet), [AutoLasso](api/models/ml.md#timecopilot.models.ml.AutoLasso), [AutoLGBM](api/models/ml.md#timecopilot.models.ml.AutoLGBM), [AutoLinearRegression](api/models/ml.md#timecopilot.models.ml.AutoLinearRegression), [AutoRandomForest](api/models/ml.md#timecopilot.models.ml.AutoRandomForest), [AutoRidge](api/models/ml.md#timecopilot.models.ml.AutoRidge), [AutoXGBoost](api/models/ml.md#timecopilot.models.ml.AutoXGBoost). In `estimate`, they give permutation importances instead of coefficients.
+
+**Neural** (neuralforecast): [AutoDeepAR](api/models/neural.md#timecopilot.models.neural.AutoDeepAR), [AutoNBEATS](api/models/neural.md#timecopilot.models.neural.AutoNBEATS), [AutoNHITS](api/models/neural.md#timecopilot.models.neural.AutoNHITS), [AutoPatchTST](api/models/neural.md#timecopilot.models.neural.AutoPatchTST), [AutoTFT](api/models/neural.md#timecopilot.models.neural.AutoTFT).
+
+**Ensemble**: [MedianEnsemble](api/models/ensembles.md#timecopilot.models.ensembles.median.MedianEnsemble).
+
+#### Foundation models
 
 TimeCopilot provides a unified interface to state-of-the-art foundation models for time series forecasting. These models are designed to handle a wide range of forecasting tasks, from classical seasonal patterns to complex, high-dimensional data. Below you will find a list of all available foundation models, each with a dedicated section describing its API and usage.
 
@@ -64,51 +131,56 @@ TimeCopilot provides a unified interface to state-of-the-art foundation models f
 - [Timestral](api/models/foundation/models.md#timecopilot.models.foundation.timestral) ([Timestral-5M/28M/123M/209M](https://huggingface.co/collections/mistralai/timestral); requires `timecopilot-timestral>=0.1.0`) — Modified MIT weights (revenue cap)
 - [Toto](api/models/foundation/models.md#timecopilot.models.foundation.toto) ([arXiv:2505.14766](https://arxiv.org/abs/2505.14766))
 
+
+
 ---
 
-## Statistical & Classical Models
+## Variance target
 
-TimeCopilot includes a suite of classical and statistical forecasting models, providing robust baselines and interpretable alternatives to foundation models. These models are ideal for quick benchmarking, transparent forecasting, and scenarios where simplicity and speed are paramount. Below is a list of all available statistical models, each with a dedicated section describing its API and usage.
+`y` holds returns. Every variance model is a `VolatilityForecaster`: it forecasts the conditional variance, keeps a `VolatilityFit` per series (parameters, innovation law, persistence, standard errors) and gives one-day-ahead forecasts re-estimated every day for the comparison. See [Variance target](guide/variance.md).
 
-- [ADIDA](api/models/stats.md#timecopilot.models.stats.ADIDA)
-- [AutoARIMA](api/models/stats.md#timecopilot.models.stats.AutoARIMA)
-- [AutoCES](api/models/stats.md#timecopilot.models.stats.AutoCES)
-- [AutoETS](api/models/stats.md#timecopilot.models.stats.AutoETS)
-- [CrostonClassic](api/models/stats.md#timecopilot.models.stats.CrostonClassic)
-- [DynamicOptimizedTheta](api/models/stats.md#timecopilot.models.stats.DynamicOptimizedTheta)
-- [HistoricAverage](api/models/stats.md#timecopilot.models.stats.HistoricAverage)
-- [IMAPA](api/models/stats.md#timecopilot.models.stats.IMAPA)
-- [SeasonalNaive](api/models/stats.md#timecopilot.models.stats.SeasonalNaive)
-- [Theta](api/models/stats.md#timecopilot.models.stats.Theta)
-- [ZeroModel](api/models/stats.md#timecopilot.models.stats.ZeroModel)
+### arch and statsmodels models
 
+Default and always compared. Parameters by maximum likelihood with standard errors and p-values (except the models whose parameters are set: EWMA, RiskMetrics2006).
 
-### Prophet Model
+| Model | What it is |
+|---|---|
+| [GARCH](api/models/stats.md#timecopilot.models.stats.GARCH) | GARCH(1,1) |
+| [GJRGARCH](api/models/stats.md#timecopilot.models.stats.GJRGARCH) | GJR-GARCH: asymmetric reaction to negative returns |
+| [TARCH](api/models/stats.md#timecopilot.models.stats.TARCH) | threshold ARCH (Zakoian), on the absolute value |
+| [EGARCH](api/models/stats.md#timecopilot.models.stats.EGARCH) | exponential GARCH (Nelson) |
+| [APARCH](api/models/stats.md#timecopilot.models.stats.APARCH) | asymmetric power ARCH |
+| [FIGARCH](api/models/stats.md#timecopilot.models.stats.FIGARCH) | fractionally integrated GARCH (long memory) |
+| [HARCH](api/models/stats.md#timecopilot.models.stats.HARCH) | heterogeneous ARCH over 1, 5 and 22 days |
+| [AutoGARCH](api/models/stats.md#timecopilot.models.stats.AutoGARCH) | chooses once, by BIC, among 6 processes (GARCH, GJR, TARCH, EGARCH, APARCH, FIGARCH), orders up to 2 and 4 laws (normal, t, skewed t, GED), then re-estimates |
+| [ARGARCH](api/models/stats.md#timecopilot.models.stats.ARGARCH) | AR mean with GARCH variance |
+| [HARGARCH](api/models/stats.md#timecopilot.models.stats.HARGARCH) | HAR mean with GARCH variance |
+| [GARCHInMean](api/models/stats.md#timecopilot.models.stats.GARCHInMean) | ARCH-in-mean: the variance enters the mean |
+| [MIDASHyperbolic](api/models/stats.md#timecopilot.models.stats.MIDASHyperbolic) | MIDAS with hyperbolic lag weights |
+| [RiskMetrics2006](api/models/stats.md#timecopilot.models.stats.RiskMetrics2006) | RiskMetrics 2006 (Zumbach): a mix of EWMAs with decays from 4 to 512 days; nothing estimated |
+| [EWMA](api/models/stats.md#timecopilot.models.stats.EWMA) | exponentially weighted moving average (RiskMetrics 1994, lambda 0.94, nothing estimated); **baseline of the variance** |
+| [ConstantVariance](api/models/stats.md#timecopilot.models.stats.ConstantVariance) | constant variance by maximum likelihood: the benchmark without dynamics |
+| [StochVol](api/models/stats.md#timecopilot.models.stats.StochVol) | stochastic volatility, log sigma² an AR(1), by quasi-maximum likelihood with the Kalman filter on log r² (Harvey, Ruiz and Shephard, 1994) |
 
-TimeCopilot integrates the popular Prophet model for time series forecasting, developed by Facebook. Prophet is well-suited for business time series with strong seasonal effects and several seasons of historical data. Below you will find the API reference for the Prophet model.
+### log(r²) envelope
 
+[`LogVarianceForecaster`][timecopilot.models.utils.forecaster.LogVarianceForecaster] turns a model of the level into a variance model: the level model forecasts log(r² + offset), and the forecast is mapped back to a variance with a smearing constant estimated on the 100 days before the forecast. No innovation law is estimated (the VaR uses the normal law) and the persistence is not available.
 
-- [Prophet](api/models/prophet.md#timecopilot.models.prophet.Prophet)
+| Models | Package | Use |
+|---|---|---|
+| AutoARIMAVol, AutoETSVol, AutoCESVol, ThetaVol, DynamicOptimizedThetaVol | statsforecast | default, always compared |
+| AutoLGBMVol, AutoXGBoostVol, AutoCatboostVol, AutoRandomForestVol, AutoLinearRegressionVol, AutoRidgeVol, AutoLassoVol, AutoElasticNetVol | mlforecast | default, optional: one hyperparameter search, then a re-estimation every 20 days |
+| AutoNHITSVol, AutoNBEATSVol, AutoPatchTSTVol, AutoTFTVol, AutoDeepARVol | neuralforecast | default, optional; early stopping |
+| ChronosVol, TimesFMVol, MoiraiVol, TiRexVol, TotoVol, SundialVol, FlowStateVol, PatchTSTFMVol, TimestralVol, TabbyVol, TafsutVol, T0Vol, KumoVol, SimonsVol, CIProtoVol, TimeH2OVol | foundationforecast | default where the running Python supports the package, optional |
 
-## Machine Learning Models
+TimeGPT and TabPFN have no variance version.
 
-TimeCopilot provides access to automated machine learning models for time series forecasting. These models leverage gradient boosting and other ML techniques to automatically select features and optimize hyperparameters for your specific time series data.
+---
 
-- [AutoCatboost](api/models/ml.md#timecopilot.models.ml.AutoCatboost)
-- [AutoElasticNet](api/models/ml.md#timecopilot.models.ml.AutoElasticNet)
-- [AutoLasso](api/models/ml.md#timecopilot.models.ml.AutoLasso)
-- [AutoLGBM](api/models/ml.md#timecopilot.models.ml.AutoLGBM)
-- [AutoLinearRegression](api/models/ml.md#timecopilot.models.ml.AutoLinearRegression)
-- [AutoRandomForest](api/models/ml.md#timecopilot.models.ml.AutoRandomForest)
-- [AutoRidge](api/models/ml.md#timecopilot.models.ml.AutoRidge)
-- [AutoXGBoost](api/models/ml.md#timecopilot.models.ml.AutoXGBoost)
+## What is not in the zoo, and why
 
-## Neural Network Models
+Only standard models with a maintained Python implementation are included:
 
-TimeCopilot integrates state-of-the-art neural network models for time series forecasting. These models leverage deep learning architectures specifically designed for temporal data, offering powerful capabilities for complex pattern recognition and long-range dependency modeling.
-
-- [AutoDeepAR](api/models/neural.md#timecopilot.models.neural.AutoDeepAR)
-- [AutoNBEATS](api/models/neural.md#timecopilot.models.neural.AutoNBEATS)
-- [AutoNHITS](api/models/neural.md#timecopilot.models.neural.AutoNHITS)
-- [AutoPatchTST](api/models/neural.md#timecopilot.models.neural.AutoPatchTST)
-- [AutoTFT](api/models/neural.md#timecopilot.models.neural.AutoTFT)
+- **DCC, BEKK and other multivariate GARCH**, **Markov-switching GARCH**, **Realized GARCH**, **GAS models**: no maintained Python package (the references are R packages such as rmgarch and MSGARCH, and R is not used).
+- **GARCH-X** (regressors in the variance equation): arch takes regressors in the mean only.
+- **HAR-RV**: needs intraday realized variance, which daily returns do not provide.

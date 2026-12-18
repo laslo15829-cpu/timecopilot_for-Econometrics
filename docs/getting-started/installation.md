@@ -68,10 +68,12 @@ tc = TimeCopilot(llm=llm)
 
 Colab preinstalls `torchvision` and `torchaudio` built for its own `torch`. Installing the fork replaces `torch` with the version it needs, and the old `torchvision` then fails at import: `RuntimeError: operator torchvision::nms does not exist`. The fork does not use them, so the setup cell removes them.
 
-Run this cell once per session. It clones the fork (or updates the clone), installs it, removes `torchvision` and `torchaudio`, then restarts the session by itself so that Python loads the new packages:
+Run this cell first, once per new session, before any other cell. It clones the fork (or updates the clone), installs it, removes `torchvision` and `torchaudio`, checks in a separate Python process that `timecopilot` imports, then restarts the session by itself so that Python loads the new packages. Colab then shows "Your session crashed": this is expected. If the install failed, the cell stops with the error instead of restarting.
 
 ```python
 import os
+import subprocess
+import sys
 
 REPO = "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git"
 BRANCH = "main"  # or the branch of a pull request
@@ -82,8 +84,19 @@ if os.path.isdir("/content/tc/.git"):
     !git -C /content/tc pull -q --ff-only origin {BRANCH}
 else:
     !git clone -q -b {BRANCH} {REPO} /content/tc
-!pip install -q -e /content/tc
+!pip install -q -e /content/tc nest-asyncio
 !pip uninstall -y -q torchvision torchaudio
+
+# Check the install in a fresh Python before restarting: on failure, the
+# session is not restarted and the error is shown here.
+check = subprocess.run(
+    [sys.executable, "-c", "import timecopilot; print(timecopilot.__file__)"],
+    capture_output=True,
+    text=True,
+)
+if check.returncode != 0:
+    raise RuntimeError("The install failed:\n" + check.stderr[-3000:])
+print("installed:", check.stdout.strip())
 os.kill(os.getpid(), 9)  # restarts the session: "session crashed" is expected
 ```
 

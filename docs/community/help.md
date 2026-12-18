@@ -13,6 +13,7 @@ Questions about the upstream agent, the foundation models or the forecasting eng
 | `RuntimeError: Could not infer the frequency` on daily returns | trading days have holidays: pass `freq="B"` |
 | `OpenAIError: The api_key client option must be set` when building `TimeCopilot` | the provider needs its key, even for `estimate`; set it, or use `llm="test"` for `estimate` only |
 | 403 from Google with an AI Studio key | use the `google-gla:` prefix, or `GoogleProvider(client=genai.Client(api_key=..., vertexai=False))` |
+| `Task exception was never retrieved ... BaseApiClient ... '_async_httpx_client'` (google-genai 2.34) | a Google client was built without a key: put the key in the environment too, `os.environ["GOOGLE_API_KEY"] = userdata.get("GOOGLE_API_KEY")` (as in the Colab notebook) |
 | `RuntimeError: This event loop is already running` in a notebook | `import nest_asyncio; nest_asyncio.apply()` |
 | Colab still runs the old code after `git pull` | restart the session: Python keeps the old modules |
 | Warning that a series looks like prices | the variance target needs returns: compute `100 * prices.pct_change()` |

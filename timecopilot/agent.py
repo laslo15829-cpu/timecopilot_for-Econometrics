@@ -658,6 +658,25 @@ def _is_sktime_forecaster(obj: object) -> bool:
     return False
 
 
+def _show_in_notebook(fig):
+    """Display `fig` once in a notebook (Colab, Jupyter); elsewhere nothing is
+    shown and nothing blocks. The figure is closed in pyplot either way, so a
+    notebook does not draw it a second time at the end of the cell."""
+    import matplotlib.pyplot as plt
+
+    plt.close(fig)
+    try:
+        from IPython import get_ipython
+    except ImportError:
+        return fig
+    shell = get_ipython()
+    if shell is not None and hasattr(shell, "kernel"):
+        from IPython.display import display
+
+        display(fig)
+    return fig
+
+
 class TimeCopilot:
     """
     TimeCopilot: an LLM agent that forecasts and explains time series, with
@@ -1448,10 +1467,11 @@ class TimeCopilot:
         self._reset_run_state()
         return query
 
-    def _finish(self, result):
+    def _finish(self, result, plot: bool = False):
         """Attach the tables of the run, replace the LLM's free text with
         factual text built from the numbers (see the target's factual_text),
-        and attach the target's markdown report (result.report)."""
+        attach the target's markdown report (result.report) and, with `plot`,
+        its figure (result.figure)."""
         for name in self._RUN_STATE:
             if name != "eval_forecasters":
                 setattr(result, name, getattr(self, name, None))
@@ -1470,6 +1490,7 @@ class TimeCopilot:
         )
         if self.dataset.target_note:
             result.report = f"> {self.dataset.target_note}\n\n{result.report}"
+        result.figure = _show_in_notebook(result.plot()) if plot else None
         return result
 
     def _should_rerun_workflow(self, h: int | None, freq: str | None) -> bool:
@@ -1652,6 +1673,7 @@ class TimeCopilot:
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
+        plot: bool = True,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and anomaly analysis.
 
@@ -1682,6 +1704,11 @@ class TimeCopilot:
                 than unique_id, ds and y) over the `h` forecast periods, when
                 they are known in advance. None (default): each exogenous
                 column is lagged by `h` periods instead.
+            plot: Draw the forecast at the end (default True): the series,
+                the forecast and the anomalies for the mean; the returns, the
+                volatility band and the VaR backtest for the variance. Drawn by
+                the code, not the LLM; kept in `result.figure` (shown by
+                itself in a notebook; `result.figure.savefig(...)` elsewhere).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1710,7 +1737,7 @@ class TimeCopilot:
             user_prompt=query,
             deps=self.dataset,
         )
-        return self._finish(result)
+        return self._finish(result, plot)
 
     def forecast(
         self,
@@ -1721,6 +1748,7 @@ class TimeCopilot:
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
+        plot: bool = True,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """Generate forecast and analysis.
 
@@ -1749,6 +1777,11 @@ class TimeCopilot:
                 arguments.
             target: Forecast target: `"mean"`, `"variance"` or None (see
                 `analyze`).
+            plot: Draw the forecast at the end (default True): the series,
+                the forecast and the anomalies for the mean; the returns, the
+                volatility band and the VaR backtest for the variance. Drawn by
+                the code, not the LLM; kept in `result.figure` (shown by
+                itself in a notebook; `result.figure.savefig(...)` elsewhere).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1767,6 +1800,7 @@ class TimeCopilot:
             query=query,
             target=target,
             X_df=X_df,
+            plot=plot,
         )
 
     def _maybe_raise_if_not_queryable(self):
@@ -1824,6 +1858,7 @@ class TimeCopilot:
                 query=query,
                 target=self.dataset.target,
                 X_df=self.dataset.raw_X_df,
+                plot=False,
             )
 
         # Build conversation context with history
@@ -1890,6 +1925,7 @@ class AsyncTimeCopilot(TimeCopilot):
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
+        plot: bool = True,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
@@ -1930,6 +1966,11 @@ class AsyncTimeCopilot(TimeCopilot):
                 - "forecast and detect anomalies"
             target: Forecast target: `"mean"`, `"variance"` or None (see
                 `TimeCopilot.analyze`).
+            plot: Draw the forecast at the end (default True): the series,
+                the forecast and the anomalies for the mean; the returns, the
+                volatility band and the VaR backtest for the variance. Drawn by
+                the code, not the LLM; kept in `result.figure` (shown by
+                itself in a notebook; `result.figure.savefig(...)` elsewhere).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1959,7 +2000,7 @@ class AsyncTimeCopilot(TimeCopilot):
             user_prompt=query,
             deps=self.dataset,
         )
-        return self._finish(result)
+        return self._finish(result, plot)
 
     async def forecast(
         self,
@@ -1970,6 +2011,7 @@ class AsyncTimeCopilot(TimeCopilot):
         query: str | None = None,
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
+        plot: bool = True,
     ) -> AgentRunResult[ForecastAgentOutput]:
         """
         Asynchronously generate forecast and analysis for the provided
@@ -2004,6 +2046,11 @@ class AsyncTimeCopilot(TimeCopilot):
                 arguments.
             target: Forecast target: `"mean"`, `"variance"` or None (see
                 `analyze`).
+            plot: Draw the forecast at the end (default True): the series,
+                the forecast and the anomalies for the mean; the returns, the
+                volatility band and the VaR backtest for the variance. Drawn by
+                the code, not the LLM; kept in `result.figure` (shown by
+                itself in a notebook; `result.figure.savefig(...)` elsewhere).
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -2022,6 +2069,7 @@ class AsyncTimeCopilot(TimeCopilot):
             query=query,
             target=target,
             X_df=X_df,
+            plot=plot,
         )
 
     @asynccontextmanager
@@ -2081,6 +2129,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 query=query,
                 target=self.dataset.target,
                 X_df=self.dataset.raw_X_df,
+                plot=False,
             )
 
         # Build conversation context with history
@@ -2157,6 +2206,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 query=query,
                 target=self.dataset.target,
                 X_df=self.dataset.raw_X_df,
+                plot=False,
             )
 
         # Build conversation context with history

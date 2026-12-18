@@ -5,6 +5,8 @@ hide:
 
 # TimeCopilot for Econometrics
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/examples/colab-quickstart.ipynb) Try it on Google Colab in one click (about 10 min, needs only the secret `GOOGLE_API_KEY`): [Google Colab](getting-started/colab.md).
+
 A forecasting and estimation agent for economic and financial time series: one model zoo, two targets (the level of a series and the conditional variance of returns), and every number written by the code.
 
 This is a fork of [TimeCopilot](https://github.com/TimeCopilot/timecopilot) (v0.0.43). It keeps the upstream agent, engine and foundation models, and adds an econometric layer built only on maintained Python packages (statsmodels, arch, linearmodels, ivmodels, marginaleffects, DoubleML, EconML, ruptures).

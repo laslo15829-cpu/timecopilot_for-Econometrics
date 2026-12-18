@@ -1,5 +1,7 @@
 # Quickstart
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/examples/colab-quickstart.ipynb) All of this on Google Colab in one click: see [Google Colab](colab.md).
+
 !!! info "Compute time"
     Each example below runs in seconds to a few minutes on a 4-core CPU, plus the latency of the LLM calls. The variance analysis is the longest: 8 to 12 minutes on Google Colab for about 20 years of daily returns. See [Compute time](../guide/compute-time.md).
 

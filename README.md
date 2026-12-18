@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/logos/timecopilot-econometrics-light.svg" alt="TimeCopilot for Econometrics" width="600">
+  <img src="docs/assets/logos/timecopilot-econometrics-light.svg" alt="TimeCopilot for Econometrics" width="1800">
 </p>
 
 # TimeCopilot for Econometrics

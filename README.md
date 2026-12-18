@@ -51,7 +51,8 @@ cd timecopilot_for-Econometrics
 pip install -e .
 ```
 
-- Python 3.10 to 3.13. The package is tested under Python 3.13, the version of Google Colab.
+- The distribution is named `timecopilot-econometrics` (version 0.1.0 and later); the import name stays `timecopilot`. It replaces the upstream package `timecopilot` in an environment: uninstall that one first (`pip uninstall timecopilot`). The release workflow publishes it to PyPI on a `v*` tag; until the first release, install it from GitHub as above.
+- Python 3.10 to 3.13. The package is tested under Python 3.10 and 3.13 (the version of Google Colab).
 - The double machine learning estimators (`DoubleMLPLR`, `LinearDMLCATE`) and the marginal effects of `OLSX` need Python 3.12 or later: DoubleML, EconML and marginaleffects are installed only there.
 - The agent needs an LLM that supports tool calls. Any provider supported by [pydantic-ai](https://ai.pydantic.dev/models/overview/) works (OpenAI, Anthropic, Google Gemini, Mistral, Ollama, AWS Bedrock…). Set the provider's key as an environment variable, for example `OPENAI_API_KEY` or `GOOGLE_API_KEY`. `estimate` never calls the LLM, but `TimeCopilot(llm=...)` builds the provider's client, which needs its key: without one, pass `llm="test"` (pydantic-ai's placeholder model, never called by `estimate`).
 

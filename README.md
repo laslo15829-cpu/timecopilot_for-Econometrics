@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logos/timecopilot-econometrics-light.svg" alt="TimeCopilot for Econometrics" width="600">
+</p>
+
 # TimeCopilot for Econometrics
 
 *A forecasting and estimation agent for economic and financial time series: one model zoo, two targets (the level and the conditional variance), and every number written by the code.*

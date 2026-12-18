@@ -27,6 +27,7 @@ from .measures import (
     mcs_summary,
     structural_breaks,
     unit_root_pvalues,
+    verdict,
     vif,
 )
 
@@ -41,6 +42,10 @@ INSTRUCTIONS = """
   (statistical and econometric models), with the baseline. Optional models
   (ML, neural, foundation, ensembles): {optional}. Name some of them only to
   add them to the comparison.
+- model_details and forecast_analysis: quote only numbers returned by the
+  tools, and do not state test results in words (significant, stationary,
+  rejected, outperforms...): the report gives every test result from its
+  p-value.
 """
 """What the LLM is told on top of the system prompt ({models}: the mean
 models available; {optional}: the optional ones among them)."""
@@ -103,9 +108,11 @@ def diagnostics(train: pd.DataFrame, seasonality: int) -> str:
         lags = ljung_box_lags(seasonality, len(z))
         lb = float(acorr_ljungbox(z, lags=[lags])["lb_pvalue"].iloc[0])
         on = f", differences of order {d}" if d else ""
+        p_adf, p_kpss = float(ADF(y).pvalue), float(KPSS(y).pvalue)
         lines.append(
-            f"{uid}: adf p={ADF(y).pvalue:.3g}, kpss p={KPSS(y).pvalue:.3g}, "
-            f"ljungbox (lag {lags}{on}) p={lb:.3g}"
+            f"{uid}: adf p={p_adf:.3g} ({verdict(p_adf)}), "
+            f"kpss p={p_kpss:.3g} ({verdict(p_kpss)}), "
+            f"ljungbox (lag {lags}{on}) p={lb:.3g} ({verdict(lb)})"
         )
     return "\n".join(lines)
 

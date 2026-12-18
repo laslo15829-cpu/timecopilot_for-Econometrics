@@ -10,6 +10,20 @@ from scipy.special import xlogy
 # --- losses -----------------------------------------------------------------
 
 
+VERDICT_LEVEL = 0.05
+"""Level of the test results stated by rule in the texts (`verdict`)."""
+
+
+def verdict(p: float, level: float = VERDICT_LEVEL) -> str:
+    """The result of a test, by rule from its p-value: "H0 rejected at 5%" or
+    "H0 not rejected at 5%" ("" for a test that did not run). The texts state
+    test results this way only; the LLM may not (see guards.VERDICT_WORDS)."""
+    if p is None or not np.isfinite(p):
+        return ""
+    word = "rejected" if p < level else "not rejected"
+    return f"H0 {word} at {100 * level:g}%"
+
+
 def check_no_nan(forecast_df: pd.DataFrame, models: list[str]) -> None:
     """ValueError if a model has missing forecasts (they would bias the scores)."""
     for model in models:
@@ -117,7 +131,8 @@ def dm_summary(
         except ZeroVarianceException:
             stat, p = 0.0, 1.0
         lines.append(
-            f"Diebold-Mariano {best} vs {other}: stat={stat:.2f}, p-value={p:.3f}"
+            f"Diebold-Mariano {best} vs {other}: stat={stat:.2f}, p-value={p:.3f} "
+            f"(H0 equal accuracy; {verdict(p)})"
         )
     return "\n".join(lines)
 
@@ -263,8 +278,8 @@ def backtest_summary(bt_df, model: str, alpha: float) -> str:
         _, p_ind = christoffersen(hits)
         lines.append(
             f"{uid}: {int(hits.sum())} exceedances out of {len(hits)} days "
-            f"(expected {alpha * len(hits):.1f}); Kupiec p={p_uc:.3f}; "
-            f"Christoffersen p={p_ind:.3f}"
+            f"(expected {alpha * len(hits):.1f}); Kupiec p={p_uc:.3f} "
+            f"({verdict(p_uc)}); Christoffersen p={p_ind:.3f} ({verdict(p_ind)})"
         )
     return "\n".join(lines)
 
@@ -379,8 +394,8 @@ def _granger_line(y, x) -> str:
     how = "first differences" if diff else "levels"
     ty, p_ty, d_max = toda_yamamoto_pvalue(y, x)
     return (
-        f"p={p:.3f} ({lags} lag(s), {how}); Toda-Yamamoto p={ty:.3f} "
-        f"({p_ty} lag(s) + {d_max} extra)"
+        f"p={p:.3f} ({lags} lag(s), {how}; {verdict(p)}); Toda-Yamamoto "
+        f"p={ty:.3f} ({p_ty} lag(s) + {d_max} extra; {verdict(ty)})"
     )
 
 

@@ -32,6 +32,7 @@ from .measures import (
     tail_factors,
     variance_diagnostics,
     variance_error_tests,
+    verdict,
 )
 
 BASELINE = "EWMA"
@@ -67,6 +68,8 @@ forecasts their conditional variance. This overrides the system prompt:
   speculation about causes or market regimes.
 - Quote only numbers returned by the tools; the number of days of each
   period is given in their output.
+- Do not state test results in words (significant, stationary, rejected,
+  outperforms...): the report gives every test result from its p-value.
 """.replace("{level}", f"{100 * (1 - ALPHA):g}")
 """What the LLM is told on top of the system prompt ({models}: the variance
 models available; {optional}: the optional ones among them)."""
@@ -135,7 +138,7 @@ def diagnose(df: pd.DataFrame) -> tuple[pd.DataFrame, str]:
         # named as p-values, so that the report and the question agent do not
         # read them as test statistics
         rows[uid] = {f"{k}_pvalue": v for k, v in pvalues.items()}
-        tests = ", ".join(f"{k} p={v:.3g}" for k, v in pvalues.items())
+        tests = ", ".join(f"{k} p={v:.3g} ({verdict(v)})" for k, v in pvalues.items())
         lines.append(f"{uid}: {tests}")
     features_df = pd.DataFrame.from_dict(rows, orient="index")
     text = (

@@ -82,10 +82,11 @@ def test_tagged_foundation_models_agree_with_foundationforecast(name):
     assert parent.supports_native_futr_exog(object.__new__(cls)) is True
 
 
-def test_only_settings_dependent_models_override_the_method():
-    """Only FixedSpecification (depends on the statsforecast model it holds)
-    overrides supports_native_futr_exog in timecopilot; the others use the
-    tag."""
+def test_no_model_overrides_the_method():
+    """Every model answers supports_native_futr_exog from its `exogenous` tag.
+    FixedSpecification sets the tag from the statsforecast model it holds
+    (ARIMA takes regressors), so that a wrapper that copies the tag (BoxCox,
+    Interpolated) says the same thing as the model it wraps."""
     import timecopilot.models.econometrics as econ
     import timecopilot.models.ml as ml
     import timecopilot.models.stats as st
@@ -97,7 +98,7 @@ def test_only_settings_dependent_models_override_the_method():
         if cls.__module__ == module.__name__
         and "supports_native_futr_exog" in vars(cls)
     }
-    assert owners == {"FixedSpecification"}
+    assert owners == set()
 
 
 # --- Toda-Yamamoto -----------------------------------------------------------

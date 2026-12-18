@@ -338,3 +338,71 @@ def test_coefficients_written_by_the_code_can_be_quoted():
 def test_invented_econometric_figures_are_dropped(invented):
     _, result = _econometric_run(f"Kept. {invented}")
     assert result.output.forecast_analysis == "Kept."
+
+
+# --- Numbers bound to what produced them; verdicts by rule ------------------
+
+
+def test_decimal_must_be_bound_to_what_the_sentence_names():
+    from timecopilot.guards import unsupported_numbers
+
+    sources = (
+        "QLIKE: GARCH=0.763916, EWMA=0.803544\n"
+        "Diebold-Mariano GARCH vs EWMA: stat=-2.10, p-value=0.036"
+    )
+    # the right number under the right name
+    assert unsupported_numbers("GARCH has a QLIKE of 0.7639.", sources) == []
+    # a real number under the wrong name: 0.8035 is EWMA's, not GARCH's
+    assert unsupported_numbers("GARCH scores 0.8035.", sources) == ["0.8035"]
+    # a p-value quoted with what it tests
+    assert unsupported_numbers("The p-value is 0.036.", sources) == []
+    # a decimal found nowhere
+    assert unsupported_numbers("Its weight is 0.05.", sources) == ["0.05"]
+
+
+def test_numbers_in_words_are_checked():
+    from timecopilot.guards import unsupported_numbers
+
+    sources = "Compared models: GARCH, EWMA (2 models); level 99"
+    assert unsupported_numbers("Two models were compared.", sources) == []
+    assert unsupported_numbers("Seven models were compared.", sources) == ["Seven"]
+    assert unsupported_numbers("GARCH weighs half of EWMA.", sources) == ["half"]
+
+
+def test_dropped_number_is_matched_as_a_whole_token():
+    from timecopilot.guards import drop_sentences
+
+    text = "Kept 10.25 here. Dropped 0.5 here. Network is fine."
+    assert drop_sentences(text, ["0.5"]) == "Kept 10.25 here. Network is fine."
+    assert drop_sentences("Two networks. Kept.", ["two"]) == "Two networks. Kept."
+
+
+def test_verdict_words_are_found():
+    from timecopilot.guards import verdict_sentences
+
+    text = "GARCH is selected. Its alpha is significant. The series is stationary."
+    assert verdict_sentences(text) == [
+        "Its alpha is significant.",
+        "The series is stationary.",
+    ]
+    assert verdict_sentences("GARCH has the lowest QLIKE.") == []
+
+
+def test_verdict_in_the_analysis_triggers_a_retry_then_is_dropped():
+    bad = {
+        **mean.FINAL_OUTPUT,
+        "forecast_analysis": "Flat. The trend is significant.",
+    }
+    _, script, _, result = mean._run(outputs=[bad, mean.FINAL_OUTPUT], retries=3)
+    assert any("states test results in words" in p for p in script.retry_prompts)
+    assert result.output.forecast_analysis == mean.FINAL_OUTPUT["forecast_analysis"]
+    _, _, _, result = mean._run(outputs=[bad])
+    assert result.output.forecast_analysis == "Flat."
+
+
+def test_test_results_are_stated_by_rule():
+    from timecopilot.evaluation.measures import verdict
+
+    assert verdict(0.01) == "H0 rejected at 5%"
+    assert verdict(0.2) == "H0 not rejected at 5%"
+    assert verdict(float("nan")) == ""

@@ -53,7 +53,16 @@ pip install -e .
 - The double machine learning estimators (`DoubleMLPLR`, `LinearDMLCATE`) and the marginal effects of `OLSX` need Python 3.12 or later: DoubleML, EconML and marginaleffects are installed only there.
 - The agent needs an LLM that supports tool calls. Any provider supported by [pydantic-ai](https://ai.pydantic.dev/models/overview/) works (OpenAI, Anthropic, Google Gemini, Mistral, Ollama, AWS Bedrock…). Set the provider's key as an environment variable, for example `OPENAI_API_KEY` or `GOOGLE_API_KEY`. `estimate` never calls the LLM, but `TimeCopilot(llm=...)` builds the provider's client, which needs its key: without one, pass `llm="test"` (pydantic-ai's placeholder model, never called by `estimate`).
 
-See [Installation](docs/getting-started/installation.md) for Google Colab and Gemini.
+On Google Colab, the preinstalled `torchvision` and `torchaudio` break once the fork installs its `torch` (`RuntimeError: operator torchvision::nms does not exist`). Install like this, in one cell:
+
+```python
+!git clone -q https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git /content/tc
+!pip install -q -e /content/tc
+!pip uninstall -y -q torchvision torchaudio
+import os; os.kill(os.getpid(), 9)  # restarts the session
+```
+
+See [Installation](docs/getting-started/installation.md) for the full Colab setup (update of an existing clone, check cell, clean reinstall) and for Gemini.
 
 ---
 

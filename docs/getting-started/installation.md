@@ -66,19 +66,55 @@ tc = TimeCopilot(llm=llm)
 
 ## Google Colab
 
+Colab preinstalls `torchvision` and `torchaudio` built for its own `torch`. Installing the fork replaces `torch` with the version it needs, and the old `torchvision` then fails at import: `RuntimeError: operator torchvision::nms does not exist`. The fork does not use them, so the setup cell removes them.
+
+Run this cell once per session. It clones the fork (or updates the clone), installs it, removes `torchvision` and `torchaudio`, then restarts the session by itself so that Python loads the new packages:
+
 ```python
-!git clone https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git /content/tc
-%cd /content/tc
-!pip install -q -e .
+import os
+
+REPO = "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git"
+BRANCH = "main"  # or the branch of a pull request
+
+if os.path.isdir("/content/tc/.git"):
+    !git -C /content/tc fetch -q origin {BRANCH}
+    !git -C /content/tc checkout -q {BRANCH}
+    !git -C /content/tc pull -q --ff-only origin {BRANCH}
+else:
+    !git clone -q -b {BRANCH} {REPO} /content/tc
+!pip install -q -e /content/tc
+!pip uninstall -y -q torchvision torchaudio
+os.kill(os.getpid(), 9)  # restarts the session: "session crashed" is expected
 ```
 
-Then restart the session (Runtime > Restart session) so that the new versions of the preinstalled packages are loaded. After a `git pull`, restart again: Python keeps the old modules in memory otherwise. In a notebook, `run_sync` needs a running event loop to be patched:
+Then, in a new cell, check the setup:
 
 ```python
 import nest_asyncio
 
-nest_asyncio.apply()
+nest_asyncio.apply()  # run_sync needs it in a notebook
+
+import torch
+import timecopilot
+from timecopilot import TimeCopilot
+
+print("torch", torch.__version__, "| timecopilot from", timecopilot.__file__)
 ```
+
+The path must be `/content/tc/timecopilot/__init__.py`. After a `git pull`, run the setup cell again: Python keeps the old modules in memory until the session restarts.
+
+If the `torchvision::nms` error still shows, the session was not restarted after the install: run `!pip uninstall -y torchvision torchaudio`, then Runtime > Restart session.
+
+### Clean reinstall
+
+When an install went wrong (interrupted `pip`, mixed versions), remove everything and start again:
+
+```python
+!pip uninstall -y timecopilot torchvision torchaudio
+!rm -rf /content/tc
+```
+
+Then Runtime > Restart session, and run the setup cell above.
 
 ## Running the tests
 

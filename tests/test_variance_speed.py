@@ -70,7 +70,7 @@ def test_default_time_budget_is_seven_minutes_for_the_whole_analysis():
 
     assert TIME_BUDGET == 7 * 60
     assert TARGETS["variance"].time_budget == TIME_BUDGET
-    assert TARGETS["mean"].time_budget is None
+    assert TARGETS["mean"].time_budget == 7 * 60  # since PR 20 (EvalConfig)
 
 
 def test_var_backtest_of_an_optional_model_stops_at_the_deadline():

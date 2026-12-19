@@ -17,7 +17,6 @@ from timecopilot.models.econometrics import SARIMAX, VAR, VECM
 from timecopilot.models.stats import (
     ARGARCH,
     EWMA,
-    GARCH,
     AutoARIMA,
     HistoricAverage,
     SeasonalNaive,
@@ -174,7 +173,9 @@ def test_panel_is_modelled_jointly():
 # 5. The variance target: the mean of the returns enters VaR and ES.
 def test_variance_target_with_a_mean_model():
     llm = _llm(["ARGARCH"], "ARGARCH", "variance_diagnostics_tool", {})
-    tc = TimeCopilot(llm=llm, forecasters=[GARCH(), EWMA(), ARGARCH()])
+    # without GARCH, which scores lower on these returns: the code would select
+    # it in place of the LLM's choice
+    tc = TimeCopilot(llm=llm, forecasters=[EWMA(), ARGARCH()])
     result = tc.analyze(_returns(), h=5, freq="D", target="variance")
     fc = result.fcst_df
     assert "ARGARCH-mean" in fc.columns

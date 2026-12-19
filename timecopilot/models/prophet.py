@@ -2,7 +2,7 @@ from copy import deepcopy
 from typing import Any
 
 import pandas as pd
-from foundationforecast.core.forecaster import quantile_column_name
+from foundationforecast.core.quantiles import quantile_column_name
 from prophet import Prophet as ProphetBase
 from threadpoolctl import threadpool_limits
 

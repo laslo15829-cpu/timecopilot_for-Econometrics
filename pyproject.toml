@@ -72,7 +72,7 @@ dependencies = [
   "doubleml>=0.11.0,<0.11.1 ; python_full_version >= '3.12'",
   "econml>=0.17.1 ; python_full_version >= '3.12'",
   "fire",
-  "foundationforecast>=0.1.25",
+  "foundationforecast>=0.1.26",
   "fsspec>=2025.9.0",
   "huggingface-hub>=0.36.2,<2.0",
   "hydra-core>=1.3.2",
@@ -128,7 +128,7 @@ Upstream = "https://github.com/TimeCopilot/timecopilot"
 
 [project.optional-dependencies]
 ci-proto = [
-  "foundationforecast[ci-proto]>=0.1.25",
+  "foundationforecast[ci-proto]>=0.1.26",
 ]
 distributed = [
   "dask<=2024.12.1",

@@ -19,7 +19,7 @@ tc = TimeCopilot(
 |---|---|
 | `llm` | the LLM, as `"provider:model"` or a pydantic-ai `Model` |
 | `forecasters` | the model zoo. Each model goes to every target listed in its `supported_targets`; the baseline of a target (SeasonalNaive, EWMA) is added when missing. sktime forecasters are wrapped by `SKTimeAdapter` |
-| `time_budget` | seconds allowed **on top of** the models that are always compared, which run in full: the optional models (machine learning, neural, foundation) and the VaR backtest stop in time, and the skipped models are named in the result. `None`: the target's default (7 minutes for the variance, no limit for the mean); `float("inf")`: no limit |
+| `time_budget` | seconds allowed **on top of** the models that are always compared, which run in full: the optional models (machine learning, neural, foundation) and the VaR backtest stop in time, and the skipped models are named in the result. `None`: the budget of `config` (7 minutes for each target by default); `float("inf")`: no limit |
 | other keyword arguments | passed to the pydantic-ai agents (for example `retries`) |
 
 ## `analyze` (and `forecast`)

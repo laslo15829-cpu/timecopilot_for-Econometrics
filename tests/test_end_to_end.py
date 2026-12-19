@@ -17,14 +17,12 @@ from timecopilot.models.econometrics import SARIMAX, VAR, VECM
 from timecopilot.models.stats import (
     ARGARCH,
     EWMA,
-    GARCH,
     AutoARIMA,
     HistoricAverage,
     SeasonalNaive,
 )
 
 sys.path.insert(0, str(Path(__file__).parent / "models"))
-from test_garch import _returns  # noqa: E402
 
 H = 6
 FINAL = {
@@ -171,11 +169,29 @@ def test_panel_is_modelled_jointly():
     _check_forecast(result, df, "VECM")
 
 
+SEED = 0
+"""Seed of _seeded_returns: ARGARCH 1.684 against EWMA 1.711 (QLIKE)."""
+
+
+def _seeded_returns(n=1000):
+    """GARCH(1,1) returns from a seeded generator (arch draws from an
+    unseeded one of its own). On these returns ARGARCH has a lower QLIKE than
+    EWMA, so the LLM's choice stands."""
+    from arch import arch_model
+    from arch.univariate import Normal
+
+    sim = arch_model(None, mean="Zero", vol="GARCH", p=1, q=1)
+    sim.distribution = Normal(seed=np.random.default_rng(SEED))
+    y = sim.simulate([0.05, 0.08, 0.9], n, burn=200)["data"]
+    ds = pd.date_range("2020-01-01", periods=n, freq="D")
+    return pd.DataFrame({"unique_id": "s1", "ds": ds, "y": y.to_numpy()})
+
+
 # 5. The variance target: the mean of the returns enters VaR and ES.
 def test_variance_target_with_a_mean_model():
     llm = _llm(["ARGARCH"], "ARGARCH", "variance_diagnostics_tool", {})
-    tc = TimeCopilot(llm=llm, forecasters=[GARCH(), EWMA(), ARGARCH()])
-    result = tc.analyze(_returns(), h=5, freq="D", target="variance")
+    tc = TimeCopilot(llm=llm, forecasters=[EWMA(), ARGARCH()])
+    result = tc.analyze(_seeded_returns(), h=5, freq="D", target="variance")
     fc = result.fcst_df
     assert "ARGARCH-mean" in fc.columns
     assert result.eval_df["metric"].tolist() == ["qlike"]
@@ -237,3 +253,26 @@ def test_bad_inputs_are_refused(change, message):
     )
     with pytest.raises(ValueError, match=message):
         tc.analyze(change(df), h=H, freq="MS", seasonality=12, X_df=future)
+
+
+# 9. The LLM keeps a model that is not the lowest score: on the last try the
+#    code selects the best model itself and the report says so.
+def test_last_try_selects_the_lowest_score_and_says_so():
+    df = _monthly()
+    models = ["SeasonalNaive", "HistoricAverage", "AutoARIMA"]
+    tc = TimeCopilot(
+        llm=_llm(models, "HistoricAverage"),
+        forecasters=[SeasonalNaive(), HistoricAverage(), AutoARIMA()],
+    )
+    result = tc.analyze(df, h=H, freq="MS", seasonality=12)
+    scores = result.eval_df.drop(columns="metric").iloc[0]
+    best = scores.idxmin()
+    assert best != "HistoricAverage"
+    assert result.output.selected_model == best
+    assert best in result.fcst_df.columns
+    assert "HistoricAverage" not in result.fcst_df.columns
+    note = f"Model selected by the code: {best}"
+    assert result.report.startswith(f"> {note}")
+    assert "The LLM proposed HistoricAverage" in result.output.reason_for_selection
+    assert result.selection_note is not None
+    assert result.selection_note.startswith(note)

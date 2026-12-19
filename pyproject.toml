@@ -4,6 +4,7 @@ requires = ["hatchling"]
 
 [dependency-groups]
 dev = [
+  "black>=25.9.0",
   "fugue[dask,ray,spark]>=0.9.0",
   "mktestdocs>=0.2.5",
   "pre-commit",
@@ -13,6 +14,7 @@ dev = [
   "pytest-cov",
   "pytest-mock>=3.15.1",
   "pytest-rerunfailures>=15.1",
+  "pytest-timeout>=2.3",
   "pytest-xdist>=3.8.0",
   "pytest>=8.4.2",
   "python-dotenv>=1.0",
@@ -64,7 +66,6 @@ classifiers = [
 dependencies = [
   "accelerate>=1.10.1",
   "arch>=7.2.0",
-  "black>=25.9.0",
   "catboost>=1.2.10",
   "datasets>=4.1.1",
   "dieboldmariano>=1.1.0",
@@ -114,12 +115,16 @@ dependencies = [
   "wildboottest>=0.3.2",
   "xgboost>=3.2.0",
 ]
-description = "The GenAI Forecasting Agent · LLMs × Time Series Foundation Models"
+description = "TimeCopilot for Econometrics: a forecasting and estimation agent for economic and financial time series (fork of TimeCopilot)"
 license = "MIT"
-name = "timecopilot"
+name = "timecopilot-econometrics"
 readme = "README.md"
 requires-python = ">=3.10"
-version = "0.0.43"
+version = "0.1.0"
+
+[project.urls]
+Homepage = "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics"
+Upstream = "https://github.com/TimeCopilot/timecopilot"
 
 [project.optional-dependencies]
 ci-proto = [
@@ -151,6 +156,14 @@ omit = [
   "tests/*",
 ]
 
+[tool.hatch.build.targets.wheel]
+# the distribution is timecopilot-econometrics; the import name stays
+# timecopilot, so that code written for the fork keeps working
+packages = ["timecopilot"]
+
+[tool.hatch.build.targets.sdist]
+include = ["timecopilot", "tests", "README.md", "LICENSE", "pyproject.toml"]
+
 [tool.hatch.metadata]
 allow-direct-references = true
 
@@ -159,6 +172,9 @@ disable_error_code = ["no-redef"] # for fasthtml
 
 [tool.pytest.ini_options]
 addopts = "-m 'not docs and not live and not gift_eval and not distributed' -n auto"
+# a test that hangs fails after this many seconds instead of freezing the run
+# (pytest-timeout; the CI passes its own value)
+timeout = 900
 markers = [
   "distributed: marks tests that require distributed backends (spark, dask, ray)",
   "docs: marks tests related to documentation",

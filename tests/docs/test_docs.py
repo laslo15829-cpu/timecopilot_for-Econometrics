@@ -58,7 +58,7 @@ skip_gift_eval_mark = pytest.mark.skipif(
 def maybe_skip_gift_eval(fpath):
     out = str(fpath)
     if out == "docs/examples/gift-eval.ipynb":
-        out = pytest.param(out, marks=skip_gift_eval_mark)
+        return pytest.param(out, marks=skip_gift_eval_mark)
     return out
 
 

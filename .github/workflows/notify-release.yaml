@@ -12,6 +12,8 @@ on:
 
 jobs:
   discord:
+    # upstream only: the fork has neither the Discord hook nor the docs token
+    if: github.repository == 'TimeCopilot/timecopilot'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -50,6 +50,7 @@ def test_ardl_residuals_are_least_squares_with_regressors():
     model.forecast(df, h=2, freq="MS", X_df=future)
     res = model.residuals()["y"]
     assert res.ols and not res.standardized
+    assert res.regressors is not None
     assert res.regressors.shape[0] == res.values.shape[0]
     assert np.all(res.regressors[:, 0] == 1)
     assert res.n_params == len(model.fits_["y"].params)

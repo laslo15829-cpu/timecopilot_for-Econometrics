@@ -249,6 +249,7 @@ def test_selection_days_come_before_the_backtest_days():
     data = _dataset(800)
     _, cv, note = compare(data, [EWMA()])
     bt, text = detect(data, EWMA(), 99)
+    assert cv is not None and bt is not None
     assert len(cv) == 250 and len(bt) == 250
     assert cv["ds"].max() < bt["ds"].min()  # chosen without the backtest days
     assert "kept for the VaR backtest" in note and "optimistic" not in text
@@ -258,6 +259,7 @@ def test_short_series_says_the_backtest_is_optimistic():
     from timecopilot.evaluation.variance import compare
 
     _, cv, note = compare(_dataset(520), [EWMA()])
+    assert cv is not None
     assert len(cv) == 250 and "p-values are optimistic" in note
 
 

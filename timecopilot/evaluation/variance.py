@@ -32,6 +32,7 @@ from .measures import (
     tail_factors,
     variance_diagnostics,
     variance_error_tests,
+    verdict,
 )
 
 BASELINE = "EWMA"
@@ -67,6 +68,8 @@ forecasts their conditional variance. This overrides the system prompt:
   speculation about causes or market regimes.
 - Quote only numbers returned by the tools; the number of days of each
   period is given in their output.
+- Do not state test results in words (significant, stationary, rejected,
+  outperforms...): the report gives every test result from its p-value.
 """.replace("{level}", f"{100 * (1 - ALPHA):g}")
 """What the LLM is told on top of the system prompt ({models}: the variance
 models available; {optional}: the optional ones among them)."""
@@ -85,19 +88,25 @@ of the model selected repeats the same number of one-day-ahead forecasts, so
 it fits in the second half."""
 
 
-def _periods(df: pd.DataFrame) -> tuple[int, int]:
+def _periods(df: pd.DataFrame, test_days: int = TEST_DAYS) -> tuple[int, int]:
     """(selection days, backtest days) per series.
 
     The VaR backtest uses the last n_bt days. The models are compared on the
     n_sel days just before, so the backtest judges a choice made without its
-    days. Each period keeps at least TEST_DAYS days of estimation before it.
+    days. Each period keeps at least `test_days` days (TEST_DAYS by default)
+    of estimation before it.
     A series too short for two periods (under 550 days) gets n_sel = 0: the
     comparison then uses the backtest days too, and the texts say so.
     """
     shortest = int(df.groupby("unique_id").size().min())
-    n_bt = min(TEST_DAYS, shortest - TEST_DAYS)
-    n_sel = min(TEST_DAYS, shortest - n_bt - TEST_DAYS)
+    n_bt = min(test_days, shortest - test_days)
+    n_sel = min(test_days, shortest - n_bt - test_days)
     return (n_sel if n_sel >= 50 else 0), n_bt
+
+
+def _test_days(dataset) -> int:
+    """The test days of a run (EvalConfig.test_days, TEST_DAYS by default)."""
+    return int(getattr(dataset, "test_days", TEST_DAYS))
 
 
 def _drop_last(df: pd.DataFrame, n: int) -> pd.DataFrame:
@@ -108,7 +117,7 @@ def _drop_last(df: pd.DataFrame, n: int) -> pd.DataFrame:
 def history(dataset) -> pd.DataFrame:
     """The returns before every evaluation day (selection and backtest): the
     diagnostics use only this part."""
-    n_sel, n_bt = _periods(dataset.df)
+    n_sel, n_bt = _periods(dataset.df, _test_days(dataset))
     return _drop_last(dataset.df, n_sel + n_bt) if n_bt >= 50 else dataset.df
 
 
@@ -135,7 +144,7 @@ def diagnose(df: pd.DataFrame) -> tuple[pd.DataFrame, str]:
         # named as p-values, so that the report and the question agent do not
         # read them as test statistics
         rows[uid] = {f"{k}_pvalue": v for k, v in pvalues.items()}
-        tests = ", ".join(f"{k} p={v:.3g}" for k, v in pvalues.items())
+        tests = ", ".join(f"{k} p={v:.3g} ({verdict(v)})" for k, v in pvalues.items())
         lines.append(f"{uid}: {tests}")
     features_df = pd.DataFrame.from_dict(rows, orient="index")
     text = (
@@ -181,7 +190,7 @@ def _one_step_until(model, ys: list[np.ndarray], n_test: int, deadline):
 
 def one_step_cv(
     df, models, n_test: int, time_budget: float | None = None
-) -> tuple[pd.DataFrame, list[str], float | None]:
+) -> tuple[pd.DataFrame, list[str], float | None, dict[str, float]]:
     """unique_id, ds, cutoff, y and one column per model, for the last n_test days.
 
     The models that are not `optional` run first, all of them. Then the
@@ -190,8 +199,11 @@ def one_step_cv(
     or not started are skipped. None: no limit.
 
     Returns:
-        The forecasts, the aliases of the skipped models, and the deadline
-        (time.perf_counter() value) at the end of the budget, None if no limit.
+        The forecasts, the aliases of the skipped models, the deadline
+        (time.perf_counter() value) at the end of the budget, None if no
+        limit, and the share of days in fallback of each model run (days
+        whose estimation failed and whose forecast is the sample variance of
+        the window, over every series).
     """
     series = [s for _, s in df.groupby("unique_id", sort=False)]
     frames = []
@@ -202,7 +214,9 @@ def one_step_cv(
         frames.append(out)
     ordered = sorted(models, key=lambda m: getattr(m, "optional", False))
     ys = [s["y"].to_numpy(dtype=float) for s in series]
-    skipped, deadline, half = [], None, None
+    skipped: list[str] = []
+    deadline, half = None, None
+    fallback: dict[str, float] = {}
     for model in ordered:
         optional = getattr(model, "optional", False)
         if optional and deadline is None and time_budget is not None:
@@ -213,44 +227,99 @@ def one_step_cv(
         if results is None:
             skipped.append(model.alias)
             continue
-        for out, (variance, _) in zip(frames, results, strict=True):
+        failed = days = 0
+        for out, (variance, fits) in zip(frames, results, strict=True):
             out[model.alias] = variance
+            failed += sum(getattr(fit, "fallback", False) for fit in fits)
+            days += len(fits)
+        fallback[model.alias] = failed / days if days else 0.0
     if deadline is None and time_budget is not None:
         deadline = time.perf_counter() + time_budget
-    return pd.concat(frames, ignore_index=True), skipped, deadline
+    return pd.concat(frames, ignore_index=True), skipped, deadline, fallback
+
+
+MAX_FALLBACK_SHARE = 0.05
+"""A model whose estimation failed on more than this share of the days of
+the comparison (forecast replaced by the sample variance of the window) is
+not ranked: its score would be that of the sample variance, under its name."""
+SHORT_MIN_TRAIN = 100
+"""Short series: fewest returns before the first window of the comparison."""
+SHORT_MAX_WINDOWS = 20
+
+
+def _short_windows(df: pd.DataFrame, h: int) -> int:
+    """Windows of h days of the comparison of a short series: as many as the
+    shortest series allows after SHORT_MIN_TRAIN returns (half the series at
+    least), at most SHORT_MAX_WINDOWS."""
+    shortest = int(df.groupby("unique_id").size().min())
+    train = max(SHORT_MIN_TRAIN, shortest // 2)
+    return int(max(1, min(SHORT_MAX_WINDOWS, (shortest - train) // h)))
+
+
+def _fallback_text(fallback: dict[str, float], excluded: list[str]) -> str:
+    """The days in fallback of each model that had some, and the models left
+    out of the ranking."""
+    shares = {m: s for m, s in fallback.items() if s > 0}
+    if not shares:
+        return "Days in fallback (estimation failed): none."
+    parts = ", ".join(f"{m} {100 * s:.1f}%" for m, s in sorted(shares.items()))
+    text = (
+        "Days in fallback (estimation failed, forecast replaced by the sample "
+        f"variance of the window): {parts}."
+    )
+    if excluded:
+        text += (
+            f" Not ranked (more than {100 * MAX_FALLBACK_SHARE:g}% of days in "
+            f"fallback): {', '.join(excluded)}."
+        )
+    return text
 
 
 def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
     """QLIKE of one-day-ahead forecasts over the backtest period, with
-    Diebold-Mariano and MCS. Short series (< 300 days): cross-validation.
-    `dataset.time_budget`: seconds on top of the required models (see
-    TIME_BUDGET); sets `dataset.deadline` for the VaR backtest.
+    Diebold-Mariano and MCS. Short series (< 300 days): cross-validation on
+    several windows of h days (see _short_windows). `dataset.time_budget`:
+    seconds on top of the required models (see TIME_BUDGET); sets
+    `dataset.deadline` for the VaR backtest.
+
+    A model with more than MAX_FALLBACK_SHARE of its days in fallback is
+    left out of the ranking (the baseline is always kept).
 
     Returns:
-        eval_df, the one-day-ahead forecasts (None for the fallback) and the
-        text of the tests.
+        eval_df, the forecasts compared (one-day-ahead, or the windows of a
+        short series) and the text of the tests.
     """
-    n_sel, n_bt = _periods(dataset.df)
+    n_sel, n_bt = _periods(dataset.df, _test_days(dataset))
     budget = getattr(dataset, "time_budget", None)
     skipped: list[str] = []
+    fallback: dict[str, float] = {}
     if n_bt < 50:
-        cv = TimeCopilotForecaster(models=models).cross_validation(
-            df=dataset.df, h=dataset.h, freq=dataset.freq
-        )
-    elif n_sel:
-        cv, skipped, dataset.deadline = one_step_cv(
+        return _compare_short(dataset, models)
+    if n_sel:
+        cv, skipped, dataset.deadline, fallback = one_step_cv(
             _drop_last(dataset.df, n_bt), models, n_sel, budget
         )
     else:
-        cv, skipped, dataset.deadline = one_step_cv(dataset.df, models, n_bt, budget)
-    aliases = [m.alias for m in models if m.alias not in skipped]
+        cv, skipped, dataset.deadline, fallback = one_step_cv(
+            dataset.df, models, n_bt, budget
+        )
+    threshold = getattr(dataset, "max_fallback_share", MAX_FALLBACK_SHARE)
+    excluded = [
+        m.alias
+        for m in models
+        if fallback.get(m.alias, 0.0) > threshold and m.alias != BASELINE
+    ]
+    aliases = [
+        m.alias for m in models if m.alias not in skipped and m.alias not in excluded
+    ]
+    cv = cv.drop(columns=excluded)
     eval_df = score(cv, dataset.df, aliases)
     eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
-    if n_bt < 50:
-        return eval_df, None, ""
     note = (
         f"QLIKE of {n_sel or n_bt} one-day-ahead forecasts per series. "
         + _period_text(n_sel, n_bt)
+        + "\n"
+        + _fallback_text(fallback, excluded)
         + "\n"
         + dm_summary(cv, eval_df, aliases, baseline=BASELINE)
         + "\n"
@@ -263,6 +332,41 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
             "\nNot compared (time budget of the analysis reached): "
             f"{', '.join(skipped)}."
         )
+    return eval_df, cv, note
+
+
+def _compare_short(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
+    """Comparison of a series too short for the one-day-ahead protocol (under
+    TEST_DAYS + 50 days): cross-validation on several windows of h days,
+    QLIKE, and the Diebold-Mariano and MCS tests when there are 2 windows or
+    more. The text says that the protocol changed."""
+    n_windows = _short_windows(dataset.df, dataset.h)
+    cv = TimeCopilotForecaster(models=models).cross_validation(
+        df=dataset.df,
+        h=dataset.h,
+        freq=dataset.freq,
+        n_windows=n_windows,
+        step_size=dataset.h,
+    )
+    aliases = [m.alias for m in models if m.alias in cv.columns]
+    eval_df = score(cv, dataset.df, aliases)
+    eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+    shortest = int(dataset.df.groupby("unique_id").size().min())
+    note = (
+        f"Series too short for the one-day-ahead protocol ({shortest} returns, "
+        f"{_test_days(dataset) + 50} needed): QLIKE over {n_windows} window(s) of "
+        f"{dataset.h} days, each model re-estimated before each window. No "
+        "separate days are kept for the VaR backtest."
+    )
+    if n_windows >= 2:
+        note += (
+            "\n"
+            + dm_summary(cv, eval_df, aliases, baseline=BASELINE, h=dataset.h)
+            + "\n"
+            + mcs_summary(cv, aliases)
+        )
+    else:
+        note += " One window only: no Diebold-Mariano nor MCS test."
     return eval_df, cv, note
 
 
@@ -362,7 +466,7 @@ def detect(dataset, model, level: int) -> tuple[pd.DataFrame | None, str]:
     the VaR it forecasts (1 - ALPHA): the `level` asked by the caller (the
     LLM's tool argument) is not used, so that the backtest always checks the
     VaR given in the forecast, whatever the LLM passes."""
-    n_sel, n_bt = _periods(dataset.df)
+    n_sel, n_bt = _periods(dataset.df, _test_days(dataset))
     if n_bt < 50:
         return None, "Series too short for a VaR backtest (need 300 days)."
     alpha = ALPHA
@@ -394,7 +498,15 @@ def factual_text(result) -> dict[str, str]:
         values = ", ".join(f"{m}={v:.4f}" for m, v in scores.items())
         comparison = f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}."
         cv_df = getattr(result, "cv_df", None)
-        if cv_df is not None:
+        note = getattr(result, "compare_note", None)
+        if note:
+            # the text of the comparison as run: periods, days in fallback,
+            # models not ranked, Diebold-Mariano, MCS, calibration
+            comparison = (
+                f"{METRIC} (lower is better): {values}. Lowest: {scores.index[0]}.\n"
+                + note
+            )
+        elif cv_df is not None:
             models = list(scores.index)
             n = len(cv_df) // cv_df["unique_id"].nunique()
             comparison = (
@@ -469,14 +581,16 @@ def report(result) -> str:
         lines += ["```", result.fcst_df.to_string(index=False), "```"]
     lines += [out.risk_analysis or "", ""]
     lines += ["## VaR backtest", out.anomaly_analysis, ""]
+    config = getattr(result, "config", None)
+    days = config.test_days if config is not None else TEST_DAYS
     lines += [
         "## Limits",
         "Returns are assumed to have zero mean. The VaR is parametric, from the "
         "fitted innovation law. In the model comparison and the backtest, each "
         f"model is re-estimated every day on a rolling window (the returns before "
-        f"the last {TEST_DAYS} days, moved one day at a time); AutoGARCH chooses "
+        f"the last {days} days, moved one day at a time); AutoGARCH chooses "
         "its specification once, on the first window. The models are compared "
-        f"on the {TEST_DAYS} days before the backtest period, so the backtest days are "
+        f"on the {days} days before the backtest period, so the backtest days are "
         "not used to choose (unless the series is too short, as then said). "
         "Diagnostics use only the returns before these days. Models on log(r**2) "
         "(names ending in Vol) estimate no innovation law: their VaR uses the "

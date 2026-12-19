@@ -137,7 +137,7 @@ class ExperimentDatasetParser:
     Agent that parses the dataset parameters from the user's query and df.
     """
 
-    parser_agent: Agent
+    parser_agent: Agent[None, DatasetParams]
 
     def __init__(self, **kwargs):
         self.system_prompt = """
@@ -371,6 +371,15 @@ class ExperimentDataset:
     deadline: float | None = None
     """time.perf_counter() value at the end of that budget, set by the
     comparison; the VaR backtest of an optional model stops there."""
+    n_windows: int = 5
+    """Mean target: rolling windows of the comparison (EvalConfig.n_windows,
+    set by the agent)."""
+    test_days: int = 250
+    """Variance target: one-day-ahead forecasts of the comparison and of the
+    VaR backtest (EvalConfig.test_days, set by the agent)."""
+    max_fallback_share: float = 0.05
+    """Variance target: share of days in fallback above which a model is not
+    ranked (EvalConfig.max_fallback_share, set by the agent)."""
 
     @property
     def input_df(self) -> pd.DataFrame:

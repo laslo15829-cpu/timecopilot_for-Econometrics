@@ -1,19 +1,14 @@
-import re
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
-from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.agent import AgentRunResult
-from pydantic_ai.messages import SystemPromptPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
+from pydantic_ai.result import StreamedRunResult
 from tsfeatures import (
     acf_features,
     arch_stat,
@@ -35,9 +30,15 @@ from tsfeatures import (
 )
 from tsfeatures.tsfeatures import _get_feats
 
-from .evaluation import TARGETS, EstimationResult, get_target
+from . import guards as _guards
+from .evaluation import TARGETS, EstimationResult, EvalConfig, get_target
 from .evaluation import estimation as _estimation
 from .forecaster import Forecaster
+from .guards import DROPPED_NOTE, MISLABELLED_NOTE
+from .guards import count_dropped as _count_dropped
+from .guards import drop_listed as _drop_listed
+from .guards import drop_sentences as _drop_sentences
+from .guards import unsupported_numbers as _unsupported_numbers
 from .models import foundation
 from .models.adapters.sktime import SKTimeAdapter
 from .models.econometrics import (
@@ -105,6 +106,16 @@ from .models.stats import (
 from .models.utils.design import Design
 from .models.utils.forecaster import maybe_infer_freq
 from .models.utils.preprocessing import BoxCox
+from .report import (
+    AnalysisResult,
+    ForecastAgentOutput,
+    _show_in_notebook,
+    _transform_anomalies_to_text,
+    _transform_eval_to_text,
+    _transform_fcst_to_text,
+    _transform_features_to_text,
+    _transform_time_series_to_text,
+)
 from .utils.experiment_handler import (
     ExperimentDataset,
     ExperimentDatasetParser,
@@ -240,410 +251,9 @@ TSFEATURES: dict[str, Callable] = {
 }
 
 
-class ForecastAgentOutput(BaseModel):
-    """The output of the forecasting agent."""
-
-    tsfeatures_analysis: str = Field(
-        description=(
-            "Analysis of what the time series features reveal about the data "
-            "and their implications for forecasting."
-        )
-    )
-    selected_model: str = Field(
-        description="The model that was selected for the forecast"
-    )
-    model_details: str = Field(
-        description=(
-            "Technical details about the selected model including its assumptions, "
-            "strengths, and typical use cases."
-        )
-    )
-    model_comparison: str = Field(
-        description=(
-            "Detailed comparison of model performances, explaining why certain "
-            "models performed better or worse on this specific time series."
-        )
-    )
-    is_better_than_seasonal_naive: bool = Field(
-        description="Whether the selected model is better than the seasonal naive model"
-    )
-    reason_for_selection: str = Field(
-        description="Explanation for why the selected model was chosen"
-    )
-    forecast_analysis: str = Field(
-        description=(
-            "Detailed interpretation of the forecast, including trends, patterns, "
-            "and potential problems."
-        )
-    )
-    anomaly_analysis: str = Field(
-        description=(
-            "Analysis of detected anomalies, their patterns, potential causes, "
-            "and recommendations for handling them."
-        )
-    )
-    user_query_response: str | None = Field(
-        description=(
-            "The response to the user's query, if any. "
-            "If the user did not provide a query, this field will be None."
-        )
-    )
-    risk_analysis: str | None = Field(
-        default=None,
-        description=(
-            "Only for the variance target: interpretation of the fitted "
-            "parameters (persistence, half-life of a shock), of sigma and of "
-            "the 99% VaR and ES. None for the mean target."
-        ),
-    )
-
-    def prettify(
-        self,
-        console: Console | None = None,
-        features_df: pd.DataFrame | None = None,
-        eval_df: pd.DataFrame | None = None,
-        fcst_df: pd.DataFrame | None = None,
-        anomalies_df: pd.DataFrame | None = None,
-        target: str = "mean",
-    ) -> None:
-        """Pretty print the forecast results using rich formatting."""
-        console = console or Console()
-        spec = get_target(target)
-        baseline, metric = spec.baseline, spec.metric
-
-        # Create header with title and overview
-        header = Panel(
-            f"[bold cyan]{self.selected_model}[/bold cyan] forecast analysis\n"
-            f"[{'green' if self.is_better_than_seasonal_naive else 'red'}]"
-            f"{'Better' if self.is_better_than_seasonal_naive else 'Not better'} "
-            f"than {baseline}[/"
-            f"{'green' if self.is_better_than_seasonal_naive else 'red'}]",
-            title="[bold blue]TimeCopilot Forecast[/bold blue]",
-            style="blue",
-        )
-
-        # Time Series Analysis Section - check if features_df is available
-        ts_features = Table(
-            title="Time Series Features",
-            show_header=True,
-            title_style="bold cyan",
-            header_style="bold magenta",
-        )
-        ts_features.add_column("Feature", style="cyan")
-        ts_features.add_column("Value", style="magenta")
-
-        # Use features_df if available (attached after forecast run)
-        if features_df is not None:
-            for feature_name, feature_value in features_df.iloc[0].items():
-                if pd.notna(feature_value):
-                    ts_features.add_row(feature_name, f"{float(feature_value):.3f}")
-        else:
-            # Fallback: show a note that detailed features are not available
-            ts_features.add_row("Features", "Available in analysis text below")
-
-        ts_analysis = Panel(
-            f"{self.tsfeatures_analysis}",
-            title="[bold cyan]Feature Analysis[/bold cyan]",
-            style="blue",
-        )
-
-        # Model Selection Section
-        model_details = Panel(
-            f"[bold]Technical Details[/bold]\n{self.model_details}\n\n"
-            f"[bold]Selection Rationale[/bold]\n{self.reason_for_selection}",
-            title="[bold green]Model Information[/bold green]",
-            style="green",
-        )
-
-        # Model Comparison Table - check if eval_df is available
-        model_scores = Table(
-            title="Model Performance", show_header=True, title_style="bold yellow"
-        )
-        model_scores.add_column("Model", style="yellow")
-        model_scores.add_column(metric, style="cyan", justify="right")
-
-        # Use eval_df if available (attached after forecast run)
-        if eval_df is not None:
-            # Get the MASE scores from eval_df
-            model_scores_data = []
-            for col in eval_df.columns:
-                if col != "metric" and pd.notna(eval_df[col].iloc[0]):
-                    model_scores_data.append((col, float(eval_df[col].iloc[0])))
-
-            # Sort by score (lower MASE is better)
-            model_scores_data.sort(key=lambda x: x[1])
-            for model, score in model_scores_data:
-                model_scores.add_row(model, f"{score:.3f}")
-        else:
-            # Fallback: show a note that detailed scores are not available
-            model_scores.add_row("Scores", "Available in analysis text below")
-
-        model_analysis = Panel(
-            self.model_comparison,
-            title="[bold yellow]Performance Analysis[/bold yellow]",
-            style="yellow",
-        )
-
-        # Forecast Results Section - check if fcst_df is available
-        forecast_table = Table(
-            title="Forecast Values", show_header=True, title_style="bold magenta"
-        )
-        forecast_table.add_column("Period", style="magenta")
-        forecast_table.add_column("Value", style="cyan", justify="right")
-
-        # Use fcst_df if available (attached after forecast run)
-        if fcst_df is not None:
-            # Show forecast values from fcst_df
-            fcst_data = fcst_df.copy()
-            if "ds" in fcst_data.columns and self.selected_model in fcst_data.columns:
-                for _, row in fcst_data.iterrows():
-                    period = (
-                        row["ds"].strftime("%Y-%m-%d")
-                        if hasattr(row["ds"], "strftime")
-                        else str(row["ds"])
-                    )
-                    value = row[self.selected_model]
-                    forecast_table.add_row(period, f"{value:.2f}")
-
-                # Add note about number of periods if many
-                if len(fcst_data) > 12:
-                    forecast_table.caption = (
-                        f"[dim]Showing all {len(fcst_data)} forecasted periods. "
-                        "Use aggregation functions for summarized views.[/dim]"
-                    )
-            else:
-                forecast_table.add_row("Forecast", "Available in analysis text below")
-        else:
-            # Fallback: show a note that detailed forecast is not available
-            forecast_table.add_row("Forecast", "Available in analysis text below")
-
-        forecast_analysis = Panel(
-            self.forecast_analysis,
-            title="[bold magenta]Forecast Analysis[/bold magenta]",
-            style="magenta",
-        )
-
-        # Anomaly Detection Section
-        anomaly_analysis = Panel(
-            self.anomaly_analysis,
-            title="[bold red]Anomaly Detection[/bold red]",
-            style="red",
-        )
-
-        # Optional user response section
-        user_response = None
-        if self.user_query_response:
-            user_response = Panel(
-                self.user_query_response,
-                title="[bold]Response to Query[/bold]",
-                style="cyan",
-            )
-
-        # Print all sections with clear separation
-        console.print("\n")
-        console.print(header)
-
-        console.print("\n[bold]1. Time Series Analysis[/bold]")
-        console.print(ts_features)
-        console.print(ts_analysis)
-
-        console.print("\n[bold]2. Model Selection[/bold]")
-        console.print(model_details)
-        console.print(model_scores)
-        console.print(model_analysis)
-
-        console.print("\n[bold]3. Forecast Results[/bold]")
-        console.print(forecast_table)
-        console.print(forecast_analysis)
-
-        console.print("\n[bold]4. Anomaly Detection[/bold]")
-        console.print(anomaly_analysis)
-        if self.risk_analysis:
-            console.print("\n[bold]Risk[/bold]")
-            console.print(
-                Panel(
-                    self.risk_analysis,
-                    title="[bold red]Volatility and VaR[/bold red]",
-                )
-            )
-
-        if user_response:
-            console.print("\n[bold]5. Additional Information[/bold]")
-            console.print(user_response)
-
-        console.print("\n")
-
-
-def _transform_time_series_to_text(df: pd.DataFrame) -> str:
-    df_agg = df.groupby("unique_id").agg(list)
-    output = (
-        "these are the time series in json format where the key is the "
-        "identifier of the time series and the values is also a json "
-        "of two elements: "
-        "the first element is the date column and the second element is the "
-        "value column."
-        f"{df_agg.to_json(orient='index')}"
-    )
-    return output
-
-
-def _transform_features_to_text(features_df: pd.DataFrame) -> str:
-    output = (
-        "these are the time series features in json format where the key is "
-        "the identifier of the time series and the values is also a json of "
-        "feature names and their values."
-        f"{features_df.to_json(orient='index')}"
-    )
-    return output
-
-
-_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
-
-
-def _unsupported_numbers(text: str, sources: str) -> list[str]:
-    """Numbers of text found in no source, compared at the precision written."""
-    known = [float(x) for x in _NUMBER.findall(sources)]
-    bad = []
-    for token in _NUMBER.findall(text):
-        value = float(token)
-        digits = len(token.split(".")[1]) if "." in token else 0
-        if not any(abs(round(k, digits) - value) < 0.5 * 10**-digits for k in known):
-            bad.append(token)
-    return bad
-
-
-def _drop_sentences(text: str, bad: list[str]) -> str:
-    """Last resort: remove the sentences that hold an unsupported number, line
-    by line, so that the layout of the rest (headings, lists) is kept."""
-    lines = []
-    for line in text.split("\n"):
-        sentences = re.split(r"(?<=\.)[ \t]+", line)
-        keep = [s for s in sentences if not any(b in s for b in bad)]
-        if keep or not line.strip():
-            lines.append(" ".join(keep))
-    return "\n".join(lines)
-
-
-def _count_dropped(text: str, bad: list[str]) -> int:
-    """Number of sentences `_drop_sentences` removes."""
-    return sum(
-        any(b in s for b in bad)
-        for line in text.split("\n")
-        for s in re.split(r"(?<=\.)[ \t]+", line)
-    )
-
-
-DROPPED_NOTE = (
-    "\n\n({n} sentence(s) removed: they quoted numbers that the tools did not return.)"
-)
-"""Added to an answer of the question agent that lost sentences, so that a
-gap in it (a missing list item) is explained."""
-
-
-def _drop_listed(text: str, sentences: list[str]) -> str:
-    """Remove the given sentences, line by line, keeping the layout."""
-    lines = []
-    for line in text.split("\n"):
-        parts = re.split(r"(?<=\.)[ \t]+", line)
-        keep = [s for s in parts if s not in sentences]
-        if keep or not line.strip():
-            lines.append(" ".join(keep))
-    return "\n".join(lines)
-
-
-MISLABELLED_NOTE = (
-    "\n\n({n} sentence(s) removed: they gave a forecast number under the name "
-    "of another quantity (variance, volatility, VaR, ES).)"
-)
-"""Added to an answer that lost sentences to the label check."""
-
-
-def _is_source(part, series_text: str) -> bool:
-    """Whether a message part may back a number written by the LLM."""
-    if isinstance(part, ToolReturnPart):
-        # recent pydantic-ai returns the validator's retry message as the
-        # result of the output tool: it quotes the invented numbers
-        return not part.tool_name.startswith("final_result")
-    if isinstance(part, SystemPromptPart):
-        # the raw series: almost any number would match one of its values
-        return part.content != series_text
-    return isinstance(part, UserPromptPart)
-
-
 def _sources(ctx) -> str:
     """What the LLM was given, without the raw series nor the retry messages."""
-    series_text = _transform_time_series_to_text(ctx.deps.df)
-    return "\n".join(
-        str(part.content)
-        for message in ctx.messages
-        for part in message.parts
-        if _is_source(part, series_text)
-    )
-
-
-def _transform_eval_to_text(eval_df: pd.DataFrame, models: list[str]) -> str:
-    output = ", ".join([f"{model}: {eval_df[model].iloc[0]}" for model in models])
-    return output
-
-
-def _transform_fcst_to_text(fcst_df: pd.DataFrame) -> str:
-    df_agg = fcst_df.groupby("unique_id").agg(list)
-    output = (
-        "these are the forecasted values in json format where the key is the "
-        "identifier of the time series and the values is also a json of two "
-        "elements: the first element is the date column and the second "
-        "element is the value column."
-        f"{df_agg.to_json(orient='index')}"
-    )
-    return output
-
-
-def _transform_anomalies_to_text(anomalies_df: pd.DataFrame) -> str:
-    """Transform anomaly detection results to text for the agent."""
-    # Get anomaly columns
-    anomaly_cols = [col for col in anomalies_df.columns if col.endswith("-anomaly")]
-
-    if not anomaly_cols:
-        return "No anomaly detection results available."
-
-    # Count anomalies per series
-    anomaly_summary = {}
-    for unique_id in anomalies_df["unique_id"].unique():
-        series_data = anomalies_df[anomalies_df["unique_id"] == unique_id]
-        series_summary = {}
-
-        for anomaly_col in anomaly_cols:
-            if anomaly_col in series_data.columns:
-                anomaly_count = series_data[anomaly_col].sum()
-                total_points = len(series_data)
-                anomaly_rate = (
-                    (anomaly_count / total_points) * 100 if total_points > 0 else 0
-                )
-
-                # Get timestamps of anomalies
-                anomalies = series_data[series_data[anomaly_col]]
-                anomaly_dates = (
-                    anomalies["ds"].dt.strftime("%Y-%m-%d").tolist()
-                    if len(anomalies) > 0
-                    else []
-                )
-
-                series_summary[anomaly_col] = {
-                    "count": int(anomaly_count),
-                    "rate_percent": round(anomaly_rate, 2),
-                    "dates": anomaly_dates[:10],  # Limit to first 10
-                    "total_points": int(total_points),
-                }
-
-        anomaly_summary[unique_id] = series_summary
-
-    output = (
-        "these are the anomaly detection results in json format where the key is the "
-        "identifier of the time series and the values contain anomaly statistics "
-        "including count, rate, and timestamps of detected anomalies. "
-        f"{anomaly_summary}"
-    )
-    return output
+    return _guards.sources(ctx.messages, _transform_time_series_to_text(ctx.deps.df))
 
 
 def _is_sktime_forecaster(obj: object) -> bool:
@@ -656,25 +266,6 @@ def _is_sktime_forecaster(obj: object) -> bool:
         if t.__name__ == "BaseForecaster" and "sktime" in t.__module__:
             return True
     return False
-
-
-def _show_in_notebook(fig):
-    """Display `fig` once in a notebook (Colab, Jupyter); elsewhere nothing is
-    shown and nothing blocks. The figure is closed in pyplot either way, so a
-    notebook does not draw it a second time at the end of the cell."""
-    import matplotlib.pyplot as plt
-
-    plt.close(fig)
-    try:
-        from IPython import get_ipython
-    except ImportError:
-        return fig
-    shell = get_ipython()
-    if shell is not None and hasattr(shell, "kernel"):
-        from IPython.display import display
-
-        display(fig)
-    return fig
 
 
 class TimeCopilot:
@@ -710,6 +301,7 @@ class TimeCopilot:
         llm: str | Model,
         forecasters: list[Forecaster] | None = None,
         time_budget: float | None = None,
+        config: EvalConfig | None = None,
         **kwargs: Any,
     ):
         """
@@ -720,11 +312,17 @@ class TimeCopilot:
             time_budget: Seconds allowed on top of the models that are not
                 optional, which always run in full: the optional ones (ML,
                 neural, foundation) and the VaR backtest stop in time, and the
-                models skipped are named in the result. None: the target's
-                default (7 minutes for the variance); float("inf"): no limit.
+                models skipped are named in the result. None: the budget of
+                `config` (7 minutes for each target by default);
+                float("inf"): no limit. Sets both targets' budget.
+            config: The settings of the evaluation (windows, days, time
+                budgets, threshold of failed estimations): see EvalConfig.
+                None: the defaults. `analyze(config=...)` overrides it for
+                one run.
             **kwargs: Additional keyword arguments to pass to the agent.
         """
         self.time_budget = time_budget
+        self.config = config or EvalConfig()
 
         if forecasters is None:
             forecasters = DEFAULT_MODELS + DEFAULT_VARIANCE_MODELS
@@ -1365,6 +963,24 @@ class TimeCopilot:
                 raise ModelRetry("Call cross_validation_tool before answering.")
             scores = eval_df.drop(columns="metric").iloc[0]
             model = output.selected_model
+            spec = get_target(ctx.deps.target)
+            # pydantic-ai may report max_retries=0 here: allow one retry at least
+            last_try = ctx.retry >= max(ctx.max_retries, 1)
+            best = str(scores.idxmin())
+            if last_try and model != best:
+                # Last try and still not the lowest score: the code selects the
+                # best model itself (forecast and anomalies redone for it) and
+                # the report says so. The LLM's texts about its own choice are
+                # dropped.
+                self._select_for_llm(ctx.deps, best)
+                self.selection_note = (
+                    f"Model selected by the code: {best} (lowest "
+                    f"{spec.metric}, {scores[best]:.4f}). The LLM proposed "
+                    f"{model}, which is not the lowest."
+                )
+                output.selected_model = model = best
+                output.model_details = self.selection_note
+                output.forecast_analysis = self.selection_note
             if model not in scores.index:
                 raise ModelRetry(
                     f"{model} was not compared. Compared models: "
@@ -1373,20 +989,19 @@ class TimeCopilot:
             fcst_df = getattr(self, "fcst_df", None)
             if fcst_df is None or model not in fcst_df.columns:
                 raise ModelRetry(f"Call forecast_tool with model={model!r} first.")
-            spec = get_target(ctx.deps.target)
             baseline, metric = spec.baseline, spec.metric
             # computed from the scores, never taken from the LLM
             output.is_better_than_seasonal_naive = bool(
                 scores[model] < scores[baseline]
             )
-            # pydantic-ai may report max_retries=0 here: allow one retry at least
-            last_try = ctx.retry >= max(ctx.max_retries, 1)  # then accept, flagged
-            if model != scores.idxmin() and not last_try:
+            if model != best:
                 raise ModelRetry(
                     f"Select the lowest {metric}: {scores.idxmin()} "
                     f"({scores.min():.4f}), not {model} ({scores[model]:.4f})."
                 )
             if not output.is_better_than_seasonal_naive and not last_try:
+                # the baseline has the lowest score: the LLM may add optional
+                # models; on the last try the baseline is kept
                 raise ModelRetry(
                     f"{model} ({scores[model]:.4f}) does not beat the {baseline} "
                     f"baseline ({scores[baseline]:.4f}). Try other models."
@@ -1404,6 +1019,27 @@ class TimeCopilot:
                         "tools, or none."
                     )
                 setattr(output, field, _drop_sentences(text, bad))
+            # test results are stated by the code, by rule, from the p-values;
+            # the answer to the user's own question is left free
+            for field in ("model_details", "forecast_analysis"):
+                text = getattr(output, field) or ""
+                verdicts = _guards.verdict_sentences(text)
+                if not verdicts:
+                    continue
+                if not last_try:
+                    words = sorted(
+                        {
+                            m.group(0).lower()
+                            for v in verdicts
+                            for m in _guards.VERDICT_WORDS.finditer(v)
+                        }
+                    )
+                    raise ModelRetry(
+                        _guards.VERDICT_RETRY.format(
+                            field=field, words=", ".join(words)
+                        )
+                    )
+                setattr(output, field, _drop_listed(text, verdicts))
             for field in ("model_details", "forecast_analysis", "user_query_response"):
                 text = getattr(output, field) or ""
                 wrong = spec.mislabelled(text, fcst_df)
@@ -1429,6 +1065,7 @@ class TimeCopilot:
         "compare_note",
         "forecast_note",
         "preprocessing_note",
+        "selection_note",
         "eval_forecasters",
     )
 
@@ -1448,11 +1085,28 @@ class TimeCopilot:
                 )
         return [available[name] for name in names]
 
-    def _prepare_prompt(self, query: str | None) -> str | None:
-        """Add the target's instructions and input warning to the user prompt."""
+    def _select_for_llm(self, dataset, alias: str) -> None:
+        """Forecast (and anomalies, when the LLM ran them) of the model `alias`,
+        as forecast_tool and detect_anomalies_tool would: used when the code
+        replaces the LLM's choice by the model with the lowest score."""
+        spec = get_target(dataset.target)
+        (model,) = self._pick_models(dataset.target, [alias])
+        self.fcst_df, self.fits, self.forecast_note = spec.forecast(dataset, model)
+        self.preprocessing_note = spec.preprocessing(dataset, model)
+        if getattr(self, "anomalies_df", None) is not None:
+            self.anomalies_df, _ = spec.detect(dataset, model, 95)
+
+    def _prepare_prompt(
+        self, query: str | None, config: EvalConfig | None = None
+    ) -> str | None:
+        """Write the evaluation settings on the dataset, and add the target's
+        instructions and input warning to the user prompt."""
         spec = get_target(self.dataset.target)
-        budget = spec.time_budget if self.time_budget is None else self.time_budget
-        self.dataset.time_budget = budget
+        run_config = config or getattr(self, "config", None) or EvalConfig()
+        if self.time_budget is not None:
+            run_config = run_config.with_time_budget(self.time_budget)
+        run_config.apply(self.dataset)
+        self.run_config = run_config
         models = self.models_by_target[spec.name]
         extra = spec.instructions.format(
             models=", ".join(models),
@@ -1467,18 +1121,25 @@ class TimeCopilot:
         self._reset_run_state()
         return query
 
-    def _finish(self, result, plot: bool = False):
+    def _finish(
+        self, run: AgentRunResult[ForecastAgentOutput], plot: bool = False
+    ) -> AnalysisResult:
         """Attach the tables of the run, replace the LLM's free text with
         factual text built from the numbers (see the target's factual_text),
         attach the target's markdown report (result.report) and, with `plot`,
         its figure (result.figure)."""
+        # The same object, typed with the attributes set below.
+        result = cast(AnalysisResult, run)
         for name in self._RUN_STATE:
             if name != "eval_forecasters":
                 setattr(result, name, getattr(self, name, None))
         spec = get_target(self.dataset.target)
         for field, text in spec.factual_text(result).items():
             setattr(result.output, field, text)
+        result.config = getattr(self, "run_config", None)
         result.report = spec.report(result)
+        if result.config is not None:
+            result.report += f"\n\n## Settings\n\n{result.config.text()}\n"
         # result.plot(): the series, the forecast of the selected model and
         # its anomalies (VaR backtest for the variance), by the target's plot
         result.plot = partial(
@@ -1488,6 +1149,11 @@ class TimeCopilot:
             [result.output.selected_model],
             result.anomalies_df,
         )
+        if getattr(self, "selection_note", None):
+            result.report = f"> {self.selection_note}\n\n{result.report}"
+            result.output.reason_for_selection = (
+                f"{self.selection_note}\n{result.output.reason_for_selection}"
+            )
         if self.dataset.target_note:
             result.report = f"> {self.dataset.target_note}\n\n{result.report}"
         result.figure = _show_in_notebook(result.plot()) if plot else None
@@ -1503,7 +1169,7 @@ class TimeCopilot:
             or self._last_forecast_params.get("freq") != freq
         )
 
-    def _get_maybe_rerun_agent(self, query: str) -> tuple[Agent, str]:
+    def _get_maybe_rerun_agent(self, query: str) -> tuple[Agent[None, bool], str]:
         context_parts = []
         if hasattr(self, "conversation_history") and self.conversation_history:
             recent_context = self.conversation_history[-3:]  # Last 3 exchanges
@@ -1674,7 +1340,8 @@ class TimeCopilot:
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+        config: EvalConfig | None = None,
+    ) -> AnalysisResult:
         """Generate forecast and anomaly analysis.
 
         Args:
@@ -1709,6 +1376,8 @@ class TimeCopilot:
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1732,7 +1401,7 @@ class TimeCopilot:
             target,
             X_df,
         )
-        query = self._prepare_prompt(query or "complete system prompt")
+        query = self._prepare_prompt(query or "complete system prompt", config)
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,
@@ -1749,7 +1418,8 @@ class TimeCopilot:
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+        config: EvalConfig | None = None,
+    ) -> AnalysisResult:
         """Generate forecast and analysis.
 
         .. deprecated:: 0.1.0
@@ -1782,6 +1452,8 @@ class TimeCopilot:
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1801,6 +1473,7 @@ class TimeCopilot:
             target=target,
             X_df=X_df,
             plot=plot,
+            config=config,
         )
 
     def _maybe_raise_if_not_queryable(self):
@@ -1908,7 +1581,9 @@ class AsyncTimeCopilot(TimeCopilot):
         """
         super().__init__(**kwargs)
 
-    async def _maybe_rerun(self, query: str) -> bool:  # type: ignore
+    # The async subclass turns the sync methods into coroutines: an
+    # intended incompatible override (same names, awaited by the caller).
+    async def _maybe_rerun(self, query: str) -> bool:  # type: ignore[override]
         if not query:
             return False
 
@@ -1916,7 +1591,7 @@ class AsyncTimeCopilot(TimeCopilot):
         result = await decision_agent.run(decision_prompt)
         return result.output
 
-    async def analyze(
+    async def analyze(  # type: ignore[override]
         self,
         df: pd.DataFrame | str | Path,
         h: int | None = None,
@@ -1926,7 +1601,8 @@ class AsyncTimeCopilot(TimeCopilot):
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+        config: EvalConfig | None = None,
+    ) -> AnalysisResult:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
         or visualization.
@@ -1971,6 +1647,8 @@ class AsyncTimeCopilot(TimeCopilot):
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1995,14 +1673,14 @@ class AsyncTimeCopilot(TimeCopilot):
             target,
             X_df,
         )
-        query = self._prepare_prompt(query)
+        query = self._prepare_prompt(query, config)
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,
         )
         return self._finish(result, plot)
 
-    async def forecast(
+    async def forecast(  # type: ignore[override]
         self,
         df: pd.DataFrame | str | Path,
         h: int | None = None,
@@ -2012,7 +1690,8 @@ class AsyncTimeCopilot(TimeCopilot):
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
-    ) -> AgentRunResult[ForecastAgentOutput]:
+        config: EvalConfig | None = None,
+    ) -> AnalysisResult:
         """
         Asynchronously generate forecast and analysis for the provided
         time series data.
@@ -2051,6 +1730,8 @@ class AsyncTimeCopilot(TimeCopilot):
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -2070,13 +1751,14 @@ class AsyncTimeCopilot(TimeCopilot):
             target=target,
             X_df=X_df,
             plot=plot,
+            config=config,
         )
 
     @asynccontextmanager
     async def query_stream(
         self,
         query: str,
-    ) -> AsyncGenerator[AgentRunResult[str], None]:
+    ) -> AsyncGenerator[StreamedRunResult[ExperimentDataset, str], None]:
         # fmt: off
         """
         Asynchronously stream the agent's answer to a follow-up question.
@@ -2150,7 +1832,7 @@ class AsyncTimeCopilot(TimeCopilot):
                 {"user": query, "assistant": "[Streaming response - see above]"}
             )
 
-    async def query(
+    async def query(  # type: ignore[override]
         self,
         query: str,
     ) -> AgentRunResult[str]:

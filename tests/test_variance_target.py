@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
@@ -38,7 +39,7 @@ FINAL_OUTPUT = {
 
 
 def _scripted_llm():
-    calls = {"step": 0, "returns": {}, "prompt": ""}
+    calls: dict[str, Any] = {"step": 0, "returns": {}, "prompt": ""}
 
     def llm(messages, info):
         for message in messages:
@@ -78,31 +79,45 @@ def test_analyze_with_variance_target():
     assert "ThetaVol" in result.eval_df.columns
     assert tc.dataset.target == "variance"
     assert result.eval_df["metric"].tolist() == ["qlike"]
+    # the scripted LLM keeps GARCH; when it is not the lowest QLIKE, the code
+    # selects the lowest on the last try
+    scores = result.eval_df.drop(columns="metric").iloc[0]
+    m = result.output.selected_model
+    assert m == scores.idxmin()
     assert list(result.fcst_df.columns) == [
         "unique_id",
         "ds",
-        "GARCH",
-        "GARCH-mean",  # PR 11: forecast mean of the returns (0 for GARCH)
-        "GARCH-sigma",
-        "GARCH-VaR-99",
-        "GARCH-ES-99",
+        m,
+        f"{m}-mean",  # PR 11: forecast mean of the returns (0 for GARCH)
+        f"{m}-sigma",
+        f"{m}-VaR-99",
+        f"{m}-ES-99",
     ]
     assert result.fits
-    assert result.output.model_comparison.startswith("QLIKE of 250 one-day-ahead")
+    assert result.output.model_comparison.startswith("QLIKE (lower is better)")
+    assert "QLIKE of 250 one-day-ahead" in result.output.model_comparison
     assert "Model Confidence Set" in result.output.model_comparison
     assert "Model Confidence Set" in calls["returns"]["cross_validation_tool"]
     assert "EWMA" in calls["returns"]["cross_validation_tool"]
-    assert result.output.reason_for_selection.startswith("GARCH has a QLIKE of")
+    assert result.output.reason_for_selection is not None
+    assert f"{m} has a QLIKE of" in result.output.reason_for_selection
+    if m != "GARCH":
+        assert result.output.reason_for_selection.startswith(
+            f"Model selected by the code: {m}"
+        )
+    assert result.cv_df is not None
     assert len(result.cv_df) == 250
+    assert result.output.risk_analysis is not None
     assert result.output.risk_analysis.startswith("Fitted parameters:")
     assert "arch_lm_pvalue=" in result.output.tsfeatures_analysis
     assert "kpss_pvalue=" in result.output.tsfeatures_analysis
-    assert result.output.anomaly_analysis.startswith("VaR 99% backtest of GARCH")
+    assert result.output.anomaly_analysis.startswith(f"VaR 99% backtest of {m}")
     assert "Kupiec p=" in result.output.anomaly_analysis
+    assert result.anomalies_df is not None
     assert len(result.anomalies_df) == 250
     assert "Forecast target: VARIANCE" in calls["prompt"]
     assert "EWMA:" in calls["returns"]["cross_validation_tool"]
-    assert result.report.startswith("# Volatility report: GARCH")
+    assert f"# Volatility report: {m}" in result.report
     assert "## VaR backtest" in result.report
 
 

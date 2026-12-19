@@ -2,6 +2,8 @@
 against SeasonalNaive, Diebold-Mariano and MCS, anomalies from out-of-sample
 errors."""
 
+import multiprocessing
+import time
 from functools import partial
 
 import numpy as np
@@ -27,6 +29,7 @@ from .measures import (
     mcs_summary,
     structural_breaks,
     unit_root_pvalues,
+    verdict,
     vif,
 )
 
@@ -36,11 +39,18 @@ N_WINDOWS = 5
 """Rolling cross-validation windows of h periods each. The first ones compare
 the models; the last one scores the chosen model on periods not used to
 choose it."""
+TIME_BUDGET = 7 * 60
+"""Default seconds allowed to the optional models (machine learning, neural,
+foundation) on top of the models always compared, which run in full."""
 INSTRUCTIONS = """
 - cross_validation_tool always compares every model that is not optional
   (statistical and econometric models), with the baseline. Optional models
   (ML, neural, foundation, ensembles): {optional}. Name some of them only to
   add them to the comparison.
+- model_details and forecast_analysis: quote only numbers returned by the
+  tools, and do not state test results in words (significant, stationary,
+  rejected, outperforms...): the report gives every test result from its
+  p-value.
 """
 """What the LLM is told on top of the system prompt ({models}: the mean
 models available; {optional}: the optional ones among them)."""
@@ -58,7 +68,8 @@ def n_windows(dataset) -> int:
     keep two seasons (and at least h periods) for the first estimation."""
     shortest = int(dataset.df.groupby("unique_id").size().min())
     first_fit = max(2 * dataset.seasonality, dataset.h)
-    return int(np.clip((shortest - first_fit) // dataset.h, 1, N_WINDOWS))
+    wanted = getattr(dataset, "n_windows", N_WINDOWS)
+    return int(np.clip((shortest - first_fit) // dataset.h, 1, wanted))
 
 
 def history(dataset) -> pd.DataFrame:
@@ -103,9 +114,11 @@ def diagnostics(train: pd.DataFrame, seasonality: int) -> str:
         lags = ljung_box_lags(seasonality, len(z))
         lb = float(acorr_ljungbox(z, lags=[lags])["lb_pvalue"].iloc[0])
         on = f", differences of order {d}" if d else ""
+        p_adf, p_kpss = float(ADF(y).pvalue), float(KPSS(y).pvalue)
         lines.append(
-            f"{uid}: adf p={ADF(y).pvalue:.3g}, kpss p={KPSS(y).pvalue:.3g}, "
-            f"ljungbox (lag {lags}{on}) p={lb:.3g}"
+            f"{uid}: adf p={p_adf:.3g} ({verdict(p_adf)}), "
+            f"kpss p={p_kpss:.3g} ({verdict(p_kpss)}), "
+            f"ljungbox (lag {lags}{on}) p={lb:.3g} ({verdict(lb)})"
         )
     return "\n".join(lines)
 
@@ -301,6 +314,56 @@ def _selection(cv: pd.DataFrame, n: int):
     return cv[~last], cv[last]
 
 
+def _within_budget(
+    dataset, models, n: int, budget: float | None
+) -> tuple[list[pd.DataFrame], list[str]]:
+    """Cross-validation of the optional models, one after the other, each in a
+    spawned process stopped when `budget` seconds (from the first one) are
+    spent. None or inf: no limit, in this process.
+
+    Returns:
+        The cross-validation of each model that ended in time, and the aliases
+        of the others.
+    """
+    if budget is None or budget == float("inf"):
+        return [_cross_validation(dataset, [m], n) for m in models], []
+    deadline = time.perf_counter() + budget
+    parts, skipped = [], []
+    for model in models:
+        left = deadline - time.perf_counter()
+        if left <= 0:
+            skipped.append(model.alias)
+            continue
+        pool = multiprocessing.get_context("spawn").Pool(1)
+        try:
+            job = pool.apply_async(_cross_validation, (dataset, [model], n))
+            parts.append(job.get(left))
+        except multiprocessing.TimeoutError:
+            skipped.append(model.alias)
+        finally:
+            pool.terminate()
+    return parts, skipped
+
+
+def _cross_validation_all(dataset, models, n: int) -> tuple[pd.DataFrame, list[str]]:
+    """The models that are not optional, in full, then the optional ones
+    within the time budget of the run (`dataset.time_budget`, see
+    EvalConfig.time_budget_mean). Returns the forecasts and the aliases of
+    the optional models not compared."""
+    required = [m for m in models if not m.optional]
+    optional = [m for m in models if m.optional]
+    cv = _cross_validation(dataset, required, n)
+    if not optional:
+        return cv, []
+    parts, skipped = _within_budget(
+        dataset, optional, n, getattr(dataset, "time_budget", None)
+    )
+    keys = ["unique_id", "ds", "cutoff"]
+    for part in parts:
+        cv = cv.merge(part.drop(columns="y"), on=keys, how="left")
+    return cv, skipped
+
+
 def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
     """Rolling cross-validation of the models: MASE averaged over the series
     and the comparison windows, Diebold-Mariano and MCS on the scaled errors,
@@ -314,7 +377,9 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
     models, left_out = usable(dataset, models)
     n = n_windows(dataset)
     train = history(dataset)
-    cv = _cross_validation(dataset, models, n).dropna(subset=["y"])  # unscored
+    cv, skipped = _cross_validation_all(dataset, models, n)
+    models = [m for m in models if m.alias not in skipped]
+    cv = cv.dropna(subset=["y"])  # unscored
     cv = _add_scale(cv, train, dataset.seasonality)
     aliases = [m.alias for m in models]
     sel, _ = _selection(cv, n)
@@ -339,6 +404,10 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
         error_text(sel, aliases, dataset.h),
         diagnostics(train, dataset.seasonality),
     ]
+    if skipped:
+        note.append(
+            f"Not compared (time budget of the analysis reached): {', '.join(skipped)}."
+        )
     return eval_df, cv, "\n".join(filter(None, note))
 
 

@@ -39,8 +39,10 @@ def test_global_model_refit_does_not_see_test_days():
 def test_tiers():
     assert not GARCH.optional and not AutoETSVol.optional
     assert AutoRidgeVol.optional and AutoRidgeVol.batch_one_step is False
+    # both targets always compare their models that are not optional (the
+    # mean since PR 15)
     assert TARGETS["variance"].compare_required
-    assert not TARGETS["mean"].compare_required
+    assert TARGETS["mean"].compare_required
 
 
 def test_time_budget_skips_only_optional_models():
@@ -50,7 +52,7 @@ def test_time_budget_skips_only_optional_models():
     )
     # the optional model is listed first: the required ones still run first
     # no time on top of the required models
-    cv, skipped, _ = one_step_cv(df, [AutoRidgeVol(), GARCH(), EWMA()], 20, 0.0)
+    cv, skipped, _, _ = one_step_cv(df, [AutoRidgeVol(), GARCH(), EWMA()], 20, 0.0)
     assert skipped == ["AutoRidgeVol"]
     assert {"GARCH", "EWMA"} <= set(cv.columns)
     assert "AutoRidgeVol" not in cv.columns
@@ -68,7 +70,7 @@ def test_default_time_budget_is_seven_minutes_for_the_whole_analysis():
 
     assert TIME_BUDGET == 7 * 60
     assert TARGETS["variance"].time_budget == TIME_BUDGET
-    assert TARGETS["mean"].time_budget is None
+    assert TARGETS["mean"].time_budget == 7 * 60  # since PR 21 (EvalConfig)
 
 
 def test_var_backtest_of_an_optional_model_stops_at_the_deadline():
@@ -93,8 +95,8 @@ def test_optional_model_in_a_child_process_gives_the_same_forecasts():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     model = AutoRidgeVol(num_samples=2)
-    inside, _, _ = one_step_cv(df, [model], 20)  # no limit: this process
-    child, skipped, _ = one_step_cv(df, [model], 20, 1200.0)  # spawned process
+    inside, _, _, _ = one_step_cv(df, [model], 20)  # no limit: this process
+    child, skipped, _, _ = one_step_cv(df, [model], 20, 1200.0)  # spawned process
     assert skipped == []
     np.testing.assert_allclose(child["AutoRidgeVol"], inside["AutoRidgeVol"])
 
@@ -115,9 +117,12 @@ def test_optional_model_is_stopped_at_the_time_budget():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     start = time.perf_counter()
-    cv, skipped, deadline = one_step_cv(df, [GARCH(), AutoRidgeVol()], 20, 2.0)
+    cv, skipped, deadline, _ = one_step_cv(df, [GARCH(), AutoRidgeVol()], 20, 2.0)
     assert skipped == ["AutoRidgeVol"] and "GARCH" in cv.columns
-    assert time.perf_counter() - start < 30
+    # `skipped` shows the stop; the bound only checks the call did not wait
+    # for the model. 60 s rather than 30: under a loaded test run (xdist
+    # workers) the spawned process and GARCH take longer.
+    assert time.perf_counter() - start < 60
     assert deadline is not None
 
 
@@ -128,6 +133,13 @@ def test_budget_starts_after_the_required_models():
         {"unique_id": "s", "ds": pd.bdate_range("2020-01-01", periods=400), "y": y}
     )
     start = time.perf_counter()
-    _, _, deadline = one_step_cv(df, [GARCH(), EWMA()], 20, 60.0)
-    required = time.perf_counter() - start
-    assert deadline - start == pytest.approx(required + 60.0, abs=1.0)
+    _, _, deadline, _ = one_step_cv(df, [GARCH(), EWMA()], 20, 60.0)
+    end = time.perf_counter()
+    assert deadline is not None
+    # The budget starts inside the call, after the required models: within
+    # [start, end] shifted by 60 s, and after most of the call's time (the
+    # required models; only the concatenation of the forecasts follows).
+    # Relative rather than a fixed 1 s tolerance, which a loaded machine
+    # can exceed.
+    assert start + 60.0 <= deadline <= end + 60.0
+    assert deadline - 60.0 - start >= 0.5 * (end - start)

@@ -1,39 +1,45 @@
-name: CI 
+name: CI
+
+# Runs on every pull request and every push to main. On a fork, GitHub keeps
+# Actions disabled until the owner enables them (Settings > Actions > General).
+#
+# - `checks` and `test` need no secret: ruff, mypy and the test suite without
+#   the foundation models, the live LLM tests, GIFT-Eval, the docs and the
+#   distributed backends.
+# - The heavy jobs (foundation models, live LLM, GIFT-Eval, docs, distributed)
+#   need secrets or hours of compute: they run on demand (workflow_dispatch,
+#   "Run workflow" in the Actions tab) and never block a pull request.
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      heavy:
+        description: "Also run the foundation, live, GIFT-Eval, docs and distributed jobs"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: test on ${{ matrix.python-version }}
+  checks:
+    name: ruff and mypy
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    timeout-minutes: 40
     env:
-      UV_PYTHON: ${{ matrix.python-version }}
-
+      UV_PYTHON: "3.13"
     steps:
-      - name: Clone repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6 
+      - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
 
-      - name: Free disk space in action runner
-        # there are a couple different actions that can do this
-        # https://github.com/BRAINSia/free-disk-space
-        # https://github.com/endersonmenezes/free-disk-space
+      - name: Free disk space
         uses: endersonmenezes/free-disk-space@v3
         with:
           remove_android: true
@@ -42,11 +48,88 @@ jobs:
           rm_cmd: "rmz"
           rmz_version: "3.1.1"
 
-      - name: Cache HuggingFace Models
+      - name: Install
+        run: uv sync --frozen
+
+      - name: ruff (lint)
+        run: uv run --no-sync ruff check --no-fix timecopilot tests
+
+      - name: ruff (format)
+        run: uv run --no-sync ruff format --check timecopilot tests
+
+      - name: mypy
+        run: uv run --no-sync mypy --ignore-missing-imports --check-untyped-defs timecopilot tests
+
+  test:
+    name: tests on Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # the lowest supported version and the version of Google Colab;
+        # the tests that need Python 3.12 (DoubleML, EconML, marginaleffects)
+        # are reported as skipped, with the reason, on 3.10
+        python-version: ["3.10", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Free disk space
+        uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          rm_cmd: "rmz"
+          rmz_version: "3.1.1"
+
+      - name: Install
+        run: uv sync --frozen
+
+      - name: Import
+        run: uv run --no-sync python -c "from timecopilot import TimeCopilot, TimeCopilotForecaster"
+
+      - name: Tests (without the foundation models)
+        # -rs lists every skipped test with its reason
+        run: >-
+          uv run --no-sync pytest -rs --timeout=600
+          --ignore=tests/models/test_models.py
+          --ignore=tests/models/foundation
+
+  test-foundation:
+    name: foundation models
+    if: github.event_name == 'workflow_dispatch' && inputs.heavy
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Free disk space
+        uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          rm_cmd: "rmz"
+          rmz_version: "3.1.1"
+
+      - name: Cache HuggingFace models
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface/hub/
-          key: ${{ Runner.os }}-huggingface-${{ hashFiles('**/tests/') }}
+          key: ${{ runner.os }}-huggingface-${{ hashFiles('**/tests/') }}
 
       - name: Cache TabPFN checkpoints
         uses: actions/cache@v4
@@ -54,88 +137,73 @@ jobs:
           path: ~/.cache/tabpfn
           key: ${{ runner.os }}-tabpfn-v1
 
-      - name: Run tests 
-        run: uv run pytest
+      - name: Tests
+        run: uv run pytest -n 2 tests/models/test_models.py tests/models/foundation
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TABPFN_TOKEN: ${{ secrets.TABPFN_TOKEN }}
 
-      - name: Test import class
-        run: uv run -- python -c "from timecopilot import TimeCopilot, TimeCopilotForecaster" 
-
   test-live:
-    name: test live
+    name: live LLM tests
+    if: github.event_name == 'workflow_dispatch' && inputs.heavy
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-
     steps:
-      - name: Clone repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6 
+      - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
 
-      - name: Run tests 
+      - name: Tests
         run: uv run pytest -m live
-        env: 
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }} 
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
   test-gift-eval:
-    name: test gift eval
+    name: GIFT-Eval
+    if: github.event_name == 'workflow_dispatch' && inputs.heavy
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: true
-
     steps:
-      - name: Clone repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
 
-      - name: Run tests
+      - name: Tests
         run: uv run pytest -m gift_eval -x -n 0
 
   test-docs:
-    name: test docs
+    name: docs
+    if: github.event_name == 'workflow_dispatch' && inputs.heavy
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: true
     env:
-      UV_PYTHON: 3.11
+      UV_PYTHON: "3.11"
     steps:
-      - name: Clone repo
-        uses: actions/checkout@v4
-        
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
 
-      - name: Run tests
+      - name: Tests
         run: uv run pytest -m docs -x -n 0
-        env: 
+        env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }} 
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OLLAMA_BASE_URL: "URL_PLACEHOLDER"
 
+      - name: Build
+        run: uv run --group docs zensical build
+
   test-distributed:
-    name: test distributed
+    name: distributed
+    if: github.event_name == 'workflow_dispatch' && inputs.heavy
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: true
-
     steps:
-      - name: Clone repo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
 
@@ -145,33 +213,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Run tests
+      - name: Tests
         run: uv run pytest -m distributed -n 1
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-
-  build-docs:
-    name: build docs
-    runs-on: ubuntu-latest
-    steps:
-      - name: Clone repo
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Build docs
-        run: uv run --group docs zensical build
-
-  lint:
-    name: lint and style checks
-    runs-on: ubuntu-latest
-    steps:
-      - name: Clone repo
-        uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Run pre-commit
-        run: uv run pre-commit run --all-files

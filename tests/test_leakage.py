@@ -40,7 +40,12 @@ def _cv(model, df):
     return mean._cross_validation(ds, [model], mean.n_windows(ds))
 
 
-@pytest.mark.parametrize("model", DEFAULT_MODELS, ids=lambda m: m.alias)
+# the estimators that do not forecast (PanelFE, IV2SLS, DML...) are left out of
+# every comparison (mean.usable): they have no cross-validation to check
+FORECASTERS = [m for m in DEFAULT_MODELS if m.forecasts]
+
+
+@pytest.mark.parametrize("model", FORECASTERS, ids=lambda m: m.alias)
 def test_mean_forecasts_ignore_values_after_their_cutoff(model):
     base = _cv(model, _panel())
     first = base["cutoff"].min()

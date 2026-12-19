@@ -5,7 +5,9 @@ import pytest
 from timecopilot import Design
 from timecopilot.models.panel import OLSX
 
-pytest.importorskip("marginaleffects")
+pytest.importorskip(
+    "marginaleffects", reason="marginaleffects is installed on Python 3.12+ only"
+)
 
 
 def _data(n=500, seed=0):

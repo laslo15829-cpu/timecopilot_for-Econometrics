@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from utilsforecast.data import generate_series
@@ -92,9 +93,16 @@ def _variance_run():
     from pydantic_ai.models.function import FunctionModel
 
     llm, _ = variance._scripted_llm()
-    tc = TimeCopilot(llm=FunctionModel(llm))
+    # a small zoo keeps the tests fast (the full one takes minutes per run)
+    tc = TimeCopilot(llm=FunctionModel(llm), forecasters=variance._small_zoo())
     tc.analyze(df=variance._returns(), h=5, freq="D", target="variance")
     return tc
+
+
+def _selected(tc) -> str:
+    """The model of the forecast: the LLM's choice, or the lowest score that
+    the code put in its place on the last try."""
+    return next(c[: -len("-sigma")] for c in tc.fcst_df if c.endswith("-sigma"))
 
 
 def _ask(tc, answers):
@@ -102,7 +110,7 @@ def _ask(tc, answers):
     from pydantic_ai.messages import ModelResponse, SystemPromptPart, TextPart
     from pydantic_ai.models.function import FunctionModel
 
-    seen = {"calls": 0}
+    seen: dict[str, Any] = {"calls": 0}
 
     def llm(messages, info):
         seen["prompt"] = "\n".join(
@@ -138,9 +146,10 @@ def test_query_sees_the_model_confidence_set():
 
 def test_query_answer_with_an_invented_number_is_fixed():
     tc = _variance_run()
-    answer, seen = _ask(tc, ["GARCH is best. EWMA has a QLIKE of 0.8250."])
+    best = _selected(tc)
+    answer, seen = _ask(tc, [f"{best} is best. EWMA has a QLIKE of 0.8250."])
     assert seen["calls"] == 1  # the sentence is dropped, no retry
-    assert answer == "GARCH is best." + DROPPED_NOTE.format(n=1)
+    assert answer == f"{best} is best." + DROPPED_NOTE.format(n=1)
 
 
 def test_mislabelled_quantity_is_dropped_from_the_query_answer():
@@ -150,12 +159,15 @@ def test_mislabelled_quantity_is_dropped_from_the_query_answer():
     from timecopilot.agent import MISLABELLED_NOTE
 
     tc = _variance_run()
-    var = tc.fcst_df["GARCH"].iloc[0]
-    sigma = tc.fcst_df["GARCH-sigma"].iloc[0]
-    wrong = f"The volatility forecast is {var:.4f}."
-    right = f"The variance forecast is {var:.4f}, a volatility of {sigma:.4f}."
-    answer, _ = _ask(tc, [f"GARCH is best. {wrong} {right}"])
-    assert answer == f"GARCH is best. {right}" + MISLABELLED_NOTE.format(n=1)
+    best = _selected(tc)
+    var = tc.fcst_df[best].iloc[0]
+    sigma = tc.fcst_df[f"{best}-sigma"].iloc[0]
+    wrong = f"The volatility forecast of {best} is {var:.4f}."
+    right = (
+        f"The variance forecast of {best} is {var:.4f}, a volatility of {sigma:.4f}."
+    )
+    answer, _ = _ask(tc, [f"{best} is best. {wrong} {right}"])
+    assert answer == f"{best} is best. {right}" + MISLABELLED_NOTE.format(n=1)
 
 
 def test_label_check_reads_the_forecast_columns():
@@ -226,8 +238,9 @@ def test_sources_leave_out_the_series_and_the_retry_messages():
 def test_query_answer_with_a_number_of_the_raw_series_is_fixed():
     tc = _variance_run()
     value = f"{tc.dataset.df['y'].iloc[10]:.6f}"
-    answer, _ = _ask(tc, [f"GARCH is best. Its persistence is {value}."])
-    assert answer == "GARCH is best." + DROPPED_NOTE.format(n=1)
+    best = _selected(tc)
+    answer, _ = _ask(tc, [f"{best} is best. Its persistence is {value}."])
+    assert answer == f"{best} is best." + DROPPED_NOTE.format(n=1)
 
 
 def test_target_note_opens_the_report(monkeypatch):
@@ -243,7 +256,7 @@ def test_target_note_opens_the_report(monkeypatch):
         staticmethod(lambda explicit, query, llm: ("variance", note)),
     )
     llm, _ = variance._scripted_llm()
-    tc = TimeCopilot(llm=FunctionModel(llm))
+    tc = TimeCopilot(llm=FunctionModel(llm), forecasters=variance._small_zoo())
     result = tc.analyze(df=variance._returns(), h=5, freq="D", target="variance")
     assert result.report.startswith(f"> {note}\n\n")
 
@@ -259,7 +272,7 @@ def _econometric_run(analysis: str):
     import pandas as pd
     from pydantic_ai.models.function import FunctionModel
 
-    from timecopilot.models.econometrics import SARIMAX, VAR
+    from timecopilot.models.econometrics import SARIMAX
 
     rng = np.random.default_rng(2)
     n = 96
@@ -281,7 +294,7 @@ def _econometric_run(analysis: str):
     )
     script = [
         ("tsfeatures_tool", {"features": mean.FEATURES}),
-        ("cross_validation_tool", {"models": ["SeasonalNaive", "SARIMAX", "VAR"]}),
+        ("cross_validation_tool", {"models": ["SeasonalNaive", "SARIMAX"]}),
         ("forecast_tool", {"model": "SARIMAX"}),
         ("detect_anomalies_tool", {"model": "SARIMAX", "level": 95}),
     ]
@@ -296,7 +309,9 @@ def _econometric_run(analysis: str):
         sarimax = SARIMAX()
         tc = TimeCopilot(
             llm=FunctionModel(mean.ScriptedLLM([output]).__call__),
-            forecasters=[SeasonalNaive(), sarimax, VAR()],
+            # without VAR, which can score lower: the LLM's choice (SARIMAX)
+            # must be the lowest score, or the code replaces it on the last try
+            forecasters=[SeasonalNaive(), sarimax],
             retries=1,
         )
         result = tc.analyze(df=df, h=6, freq="MS", seasonality=12)
@@ -323,3 +338,71 @@ def test_coefficients_written_by_the_code_can_be_quoted():
 def test_invented_econometric_figures_are_dropped(invented):
     _, result = _econometric_run(f"Kept. {invented}")
     assert result.output.forecast_analysis == "Kept."
+
+
+# --- Numbers bound to what produced them; verdicts by rule ------------------
+
+
+def test_decimal_must_be_bound_to_what_the_sentence_names():
+    from timecopilot.guards import unsupported_numbers
+
+    sources = (
+        "QLIKE: GARCH=0.763916, EWMA=0.803544\n"
+        "Diebold-Mariano GARCH vs EWMA: stat=-2.10, p-value=0.036"
+    )
+    # the right number under the right name
+    assert unsupported_numbers("GARCH has a QLIKE of 0.7639.", sources) == []
+    # a real number under the wrong name: 0.8035 is EWMA's, not GARCH's
+    assert unsupported_numbers("GARCH scores 0.8035.", sources) == ["0.8035"]
+    # a p-value quoted with what it tests
+    assert unsupported_numbers("The p-value is 0.036.", sources) == []
+    # a decimal found nowhere
+    assert unsupported_numbers("Its weight is 0.05.", sources) == ["0.05"]
+
+
+def test_numbers_in_words_are_checked():
+    from timecopilot.guards import unsupported_numbers
+
+    sources = "Compared models: GARCH, EWMA (2 models); level 99"
+    assert unsupported_numbers("Two models were compared.", sources) == []
+    assert unsupported_numbers("Seven models were compared.", sources) == ["Seven"]
+    assert unsupported_numbers("GARCH weighs half of EWMA.", sources) == ["half"]
+
+
+def test_dropped_number_is_matched_as_a_whole_token():
+    from timecopilot.guards import drop_sentences
+
+    text = "Kept 10.25 here. Dropped 0.5 here. Network is fine."
+    assert drop_sentences(text, ["0.5"]) == "Kept 10.25 here. Network is fine."
+    assert drop_sentences("Two networks. Kept.", ["two"]) == "Two networks. Kept."
+
+
+def test_verdict_words_are_found():
+    from timecopilot.guards import verdict_sentences
+
+    text = "GARCH is selected. Its alpha is significant. The series is stationary."
+    assert verdict_sentences(text) == [
+        "Its alpha is significant.",
+        "The series is stationary.",
+    ]
+    assert verdict_sentences("GARCH has the lowest QLIKE.") == []
+
+
+def test_verdict_in_the_analysis_triggers_a_retry_then_is_dropped():
+    bad = {
+        **mean.FINAL_OUTPUT,
+        "forecast_analysis": "Flat. The trend is significant.",
+    }
+    _, script, _, result = mean._run(outputs=[bad, mean.FINAL_OUTPUT], retries=3)
+    assert any("states test results in words" in p for p in script.retry_prompts)
+    assert result.output.forecast_analysis == mean.FINAL_OUTPUT["forecast_analysis"]
+    _, _, _, result = mean._run(outputs=[bad])
+    assert result.output.forecast_analysis == "Flat."
+
+
+def test_test_results_are_stated_by_rule():
+    from timecopilot.evaluation.measures import verdict
+
+    assert verdict(0.01) == "H0 rejected at 5%"
+    assert verdict(0.2) == "H0 not rejected at 5%"
+    assert verdict(float("nan")) == ""

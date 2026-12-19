@@ -1,6 +1,6 @@
 # Changes in this fork
 
-What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 829a129), in the order the pull requests were merged into `main`. The package version number is still upstream's (0.0.43).
+What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 829a129), in the order the pull requests were merged into `main`. From PR 21 the distribution is `timecopilot-econometrics` (version 0.1.0); the import name stays `timecopilot`.
 
 ## PR 2 to PR 4: the variance target (2026-12-09)
 
@@ -66,3 +66,15 @@ What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 8
 - Missing dates and values for the mean only (`Interpolated`, `fill_missing`, `fill_gaps`); returns never filled.
 - The report's Preprocessing section.
 - Anomaly windows on short annual series; Prophet intervals restored.
+
+## PR 21: reliability (2026-12-19)
+
+- CI that runs on the fork: ruff, mypy and the tests without the foundation models on Python 3.10 and 3.13 for every pull request; the jobs that need secrets run on demand. mypy 0. `pytest-timeout`.
+- Tests broken on `main` repaired; a wrapped Auto model (`AutoARIMABoxCox`) now takes the regressors that its model takes.
+- Variance: days in fallback (failed estimation) counted per model and shown; a model over 5% is not ranked. Short series compared on several windows of h days, with Diebold-Mariano and MCS, and the report says the protocol changed.
+- The last try of the LLM: the code selects the lowest score itself, and the report says so.
+- `StochVol`: Duan's smearing instead of the constant of the normal law. Known limit: on GARCH returns with t(6) errors (seeded test, 90 forecasts) its forecasts remain about 14% above those of the true model (r²/forecast 0.86 of GARCH's).
+- Guards (`timecopilot/guards.py`): a number with decimals must be bound to the tool result that names what the sentence names; numbers in words are checked; verdict words (significant, stationary...) are refused in the LLM's texts, and every test result is stated by rule from its p-value ("H0 rejected at 5%").
+- `timecopilot/report.py` and `timecopilot/guards.py` split out of `agent.py`.
+- `EvalConfig`: windows, test days, time budgets (7 minutes for each target, the mean included) and the threshold of failed estimations in one object; `result.config`.
+- Distribution `timecopilot-econometrics` 0.1.0 and its PyPI release workflow; `black` moved to the dev dependencies.

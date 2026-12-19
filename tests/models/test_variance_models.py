@@ -50,7 +50,8 @@ GLOBAL = _wrappers(ml) + _wrappers(neural)
 
 def test_every_wrapper_is_found():
     assert len(_wrappers(ml)) == 8 and len(_wrappers(neural)) == 5
-    assert len(_wrappers(stats)) == 5 and len(_wrappers(foundation)) >= 13
+    # foundation: 11 on Python 3.10, more from 3.11 (TiRex, FlowState, ...)
+    assert len(_wrappers(stats)) == 5 and len(_wrappers(foundation)) >= 11
 
 
 @pytest.mark.parametrize("cls", LOCAL + GLOBAL, ids=lambda c: c.__name__)

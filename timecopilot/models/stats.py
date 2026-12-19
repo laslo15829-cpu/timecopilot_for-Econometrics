@@ -1548,7 +1548,7 @@ class StochVol(VolatilityForecaster):
     log(y**2))) over the estimation sample. The textbook constant of the
     normal law (E[log(eps**2)] = -1.27) and the lognormal correction assume
     normal returns; with fat tails they overstate the variance (about 16% on
-    GARCH(1,1) returns with t errors, PR 20).
+    GARCH(1,1) returns with t errors, PR 21).
     """
 
     supported_targets = frozenset({"variance"})

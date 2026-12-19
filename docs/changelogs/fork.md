@@ -1,6 +1,6 @@
 # Changes in this fork
 
-What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 829a129), in the order the pull requests were merged into `main`. From PR 20 the distribution is `timecopilot-econometrics` (version 0.1.0); the import name stays `timecopilot`.
+What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 829a129), in the order the pull requests were merged into `main`. From PR 21 the distribution is `timecopilot-econometrics` (version 0.1.0); the import name stays `timecopilot`.
 
 ## PR 2 to PR 4: the variance target (2026-12-09)
 
@@ -67,7 +67,7 @@ What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 8
 - The report's Preprocessing section.
 - Anomaly windows on short annual series; Prophet intervals restored.
 
-## PR 20: reliability (2026-12-19)
+## PR 21: reliability (2026-12-19)
 
 - CI that runs on the fork: ruff, mypy and the tests without the foundation models on Python 3.10 and 3.13 for every pull request; the jobs that need secrets run on demand. mypy 0. `pytest-timeout`.
 - Tests broken on `main` repaired; a wrapped Auto model (`AutoARIMABoxCox`) now takes the regressors that its model takes.

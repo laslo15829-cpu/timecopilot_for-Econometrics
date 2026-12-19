@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from arch import arch_model
+from arch.univariate import Normal
 
 from timecopilot.models.stats import EWMA, GARCH, AutoGARCH
 from timecopilot.models.utils.forecaster import VolatilityForecaster
@@ -9,6 +10,9 @@ from timecopilot.models.utils.forecaster import VolatilityForecaster
 
 def _returns(n=1000, seed=0, uid="s1"):
     sim = arch_model(None, mean="Zero", vol="GARCH", p=1, q=1, dist="normal")
+    # arch draws from an unseeded generator of its own: seeded here, so that
+    # the data do not change from one run (or test order) to the next
+    sim.distribution = Normal(seed=np.random.default_rng(1234))
     y = sim.simulate([0.05, 0.08, 0.9], n, burn=200, initial_value=None)["data"]
     if seed:
         y = y + np.random.default_rng(seed).normal(0, 0.01, n)

@@ -73,7 +73,7 @@ What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 8
 - Tests broken on `main` repaired; a wrapped Auto model (`AutoARIMABoxCox`) now takes the regressors that its model takes.
 - Variance: days in fallback (failed estimation) counted per model and shown; a model over 5% is not ranked. Short series compared on several windows of h days, with Diebold-Mariano and MCS, and the report says the protocol changed.
 - The last try of the LLM: the code selects the lowest score itself, and the report says so.
-- `StochVol`: Duan's smearing instead of the constant of the normal law (it overstated the variance by about 15%).
+- `StochVol`: Duan's smearing instead of the constant of the normal law. Known limit: on GARCH returns with t(6) errors (seeded test, 90 forecasts) its forecasts remain about 14% above those of the true model (r²/forecast 0.86 of GARCH's).
 - Guards (`timecopilot/guards.py`): a number with decimals must be bound to the tool result that names what the sentence names; numbers in words are checked; verdict words (significant, stationary...) are refused in the LLM's texts, and every test result is stated by rule from its p-value ("H0 rejected at 5%").
 - `timecopilot/report.py` and `timecopilot/guards.py` split out of `agent.py`.
 - `EvalConfig`: windows, test days, time budgets (7 minutes for each target, the mean included) and the threshold of failed estimations in one object; `result.config`.

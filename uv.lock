@@ -8307,7 +8307,7 @@ wheels = [
 
 [[package]]
 name = "timecopilot-econometrics"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate" },
@@ -8381,6 +8381,7 @@ dev = [
     { name = "black" },
     { name = "fugue", extra = ["dask", "ray", "spark"] },
     { name = "mktestdocs" },
+    { name = "mypy" },
     { name = "pre-commit" },
     { name = "pyspark" },
     { name = "pytest" },
@@ -8391,9 +8392,14 @@ dev = [
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
     { name = "python-dotenv" },
+    { name = "ruff" },
     { name = "s3fs" },
     { name = "sktime" },
     { name = "timecopilot-gift-eval" },
+    { name = "types-protobuf" },
+    { name = "types-pyyaml" },
+    { name = "types-requests" },
+    { name = "types-tabulate" },
 ]
 docs = [
     { name = "griffe-inherited-docstrings", version = "1.1.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -8473,6 +8479,7 @@ dev = [
     { name = "black", specifier = ">=25.9.0" },
     { name = "fugue", extras = ["dask", "ray", "spark"], specifier = ">=0.9.0" },
     { name = "mktestdocs", specifier = ">=0.2.5" },
+    { name = "mypy", specifier = ">=1.18" },
     { name = "pre-commit" },
     { name = "pyspark", specifier = "<4.1" },
     { name = "pytest" },
@@ -8484,9 +8491,14 @@ dev = [
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
+    { name = "ruff", specifier = ">=0.13" },
     { name = "s3fs", specifier = ">=2025.3.0" },
     { name = "sktime", specifier = ">=0.40.1" },
     { name = "timecopilot-gift-eval", specifier = ">=0.3.0" },
+    { name = "types-protobuf" },
+    { name = "types-pyyaml" },
+    { name = "types-requests" },
+    { name = "types-tabulate" },
 ]
 docs = [
     { name = "griffe-inherited-docstrings", specifier = ">=1.1" },

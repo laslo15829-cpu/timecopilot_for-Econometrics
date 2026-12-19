@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import matplotlib
+import pytest
 
 matplotlib.use("Agg")
 sys.path.insert(0, str(Path(__file__).parent))
@@ -40,7 +41,9 @@ def test_no_figure_with_plot_false():
 
 
 def test_figure_is_shown_once_in_a_notebook(monkeypatch):
-    import IPython
+    IPython = pytest.importorskip(
+        "IPython", reason="IPython is not a dependency (absent on Python 3.10)"
+    )
     import IPython.display
 
     from timecopilot.agent import _show_in_notebook

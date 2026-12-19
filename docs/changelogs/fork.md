@@ -78,3 +78,9 @@ What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 8
 - `timecopilot/report.py` and `timecopilot/guards.py` split out of `agent.py`.
 - `EvalConfig`: windows, test days, time budgets (7 minutes for each target, the mean included) and the threshold of failed estimations in one object; `result.config`.
 - Distribution `timecopilot-econometrics` 0.1.0 and its PyPI release workflow; `black` moved to the dev dependencies.
+
+## PR 22: CI on the fork and version 0.1.1 (2026-12-19)
+
+- First CI run on the fork: ruff, mypy and the type stubs added to the dev dependencies; tests that counted the Python 3.11+ foundation models or needed IPython now pass on Python 3.10.
+- README: CI, PyPI and licence badges; the logo is linked by its full address so that it shows on PyPI.
+- Version 0.1.1 (0.1.0 was published on PyPI on 2026-12-19 from the tag `v0.01`).

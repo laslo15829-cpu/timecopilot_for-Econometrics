@@ -27,6 +27,7 @@ from .measures import (
     integration_order,
     johansen_ranks,
     mcs_summary,
+    per_metric,
     structural_breaks,
     unit_root_pvalues,
     verdict,
@@ -384,7 +385,7 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
     aliases = [m.alias for m in models]
     sel, _ = _selection(cv, n)
     eval_df = score(sel.drop(columns="scale"), train, aliases, dataset.seasonality)
-    eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+    eval_df = per_metric(eval_df)
     losses = _scaled_errors(sel, aliases)
     windows = n - 1 if n > 1 else 1
     note = [

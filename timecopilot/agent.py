@@ -31,7 +31,7 @@ from tsfeatures import (
 from tsfeatures.tsfeatures import _get_feats
 
 from . import guards as _guards
-from .evaluation import TARGETS, EstimationResult, get_target
+from .evaluation import TARGETS, EstimationResult, EvalConfig, get_target
 from .evaluation import estimation as _estimation
 from .forecaster import Forecaster
 from .guards import DROPPED_NOTE, MISLABELLED_NOTE
@@ -301,6 +301,7 @@ class TimeCopilot:
         llm: str | Model,
         forecasters: list[Forecaster] | None = None,
         time_budget: float | None = None,
+        config: EvalConfig | None = None,
         **kwargs: Any,
     ):
         """
@@ -311,11 +312,17 @@ class TimeCopilot:
             time_budget: Seconds allowed on top of the models that are not
                 optional, which always run in full: the optional ones (ML,
                 neural, foundation) and the VaR backtest stop in time, and the
-                models skipped are named in the result. None: the target's
-                default (7 minutes for the variance); float("inf"): no limit.
+                models skipped are named in the result. None: the budget of
+                `config` (7 minutes for each target by default);
+                float("inf"): no limit. Sets both targets' budget.
+            config: The settings of the evaluation (windows, days, time
+                budgets, threshold of failed estimations): see EvalConfig.
+                None: the defaults. `analyze(config=...)` overrides it for
+                one run.
             **kwargs: Additional keyword arguments to pass to the agent.
         """
         self.time_budget = time_budget
+        self.config = config or EvalConfig()
 
         if forecasters is None:
             forecasters = DEFAULT_MODELS + DEFAULT_VARIANCE_MODELS
@@ -1089,11 +1096,17 @@ class TimeCopilot:
         if getattr(self, "anomalies_df", None) is not None:
             self.anomalies_df, _ = spec.detect(dataset, model, 95)
 
-    def _prepare_prompt(self, query: str | None) -> str | None:
-        """Add the target's instructions and input warning to the user prompt."""
+    def _prepare_prompt(
+        self, query: str | None, config: EvalConfig | None = None
+    ) -> str | None:
+        """Write the evaluation settings on the dataset, and add the target's
+        instructions and input warning to the user prompt."""
         spec = get_target(self.dataset.target)
-        budget = spec.time_budget if self.time_budget is None else self.time_budget
-        self.dataset.time_budget = budget
+        run_config = config or getattr(self, "config", None) or EvalConfig()
+        if self.time_budget is not None:
+            run_config = run_config.with_time_budget(self.time_budget)
+        run_config.apply(self.dataset)
+        self.run_config = run_config
         models = self.models_by_target[spec.name]
         extra = spec.instructions.format(
             models=", ".join(models),
@@ -1123,7 +1136,10 @@ class TimeCopilot:
         spec = get_target(self.dataset.target)
         for field, text in spec.factual_text(result).items():
             setattr(result.output, field, text)
+        result.config = getattr(self, "run_config", None)
         result.report = spec.report(result)
+        if result.config is not None:
+            result.report += f"\n\n## Settings\n\n{result.config.text()}\n"
         # result.plot(): the series, the forecast of the selected model and
         # its anomalies (VaR backtest for the variance), by the target's plot
         result.plot = partial(
@@ -1324,6 +1340,7 @@ class TimeCopilot:
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
+        config: EvalConfig | None = None,
     ) -> AnalysisResult:
         """Generate forecast and anomaly analysis.
 
@@ -1359,6 +1376,8 @@ class TimeCopilot:
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1382,7 +1401,7 @@ class TimeCopilot:
             target,
             X_df,
         )
-        query = self._prepare_prompt(query or "complete system prompt")
+        query = self._prepare_prompt(query or "complete system prompt", config)
         result = self.forecasting_agent.run_sync(
             user_prompt=query,
             deps=self.dataset,
@@ -1399,6 +1418,7 @@ class TimeCopilot:
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
+        config: EvalConfig | None = None,
     ) -> AnalysisResult:
         """Generate forecast and analysis.
 
@@ -1432,6 +1452,8 @@ class TimeCopilot:
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1451,6 +1473,7 @@ class TimeCopilot:
             target=target,
             X_df=X_df,
             plot=plot,
+            config=config,
         )
 
     def _maybe_raise_if_not_queryable(self):
@@ -1578,6 +1601,7 @@ class AsyncTimeCopilot(TimeCopilot):
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
+        config: EvalConfig | None = None,
     ) -> AnalysisResult:
         """
         Asynchronously analyze time series data with forecasting, anomaly detection,
@@ -1623,6 +1647,8 @@ class AsyncTimeCopilot(TimeCopilot):
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1647,7 +1673,7 @@ class AsyncTimeCopilot(TimeCopilot):
             target,
             X_df,
         )
-        query = self._prepare_prompt(query)
+        query = self._prepare_prompt(query, config)
         result = await self.forecasting_agent.run(
             user_prompt=query,
             deps=self.dataset,
@@ -1664,6 +1690,7 @@ class AsyncTimeCopilot(TimeCopilot):
         target: str | None = None,
         X_df: pd.DataFrame | None = None,
         plot: bool = True,
+        config: EvalConfig | None = None,
     ) -> AnalysisResult:
         """
         Asynchronously generate forecast and analysis for the provided
@@ -1703,6 +1730,8 @@ class AsyncTimeCopilot(TimeCopilot):
                 volatility band and the VaR backtest for the variance. Drawn by
                 the code, not the LLM; kept in `result.figure` (shown by
                 itself in a notebook; `result.figure.savefig(...)` elsewhere).
+            config: The settings of the evaluation for this run (see
+                EvalConfig). None (default): the config given to TimeCopilot.
 
         Returns:
             A result object whose `output` attribute is a fully
@@ -1722,6 +1751,7 @@ class AsyncTimeCopilot(TimeCopilot):
             target=target,
             X_df=X_df,
             plot=plot,
+            config=config,
         )
 
     @asynccontextmanager

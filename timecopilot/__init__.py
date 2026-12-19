@@ -8,7 +8,14 @@ import os
 os.environ.setdefault("TQDM_DISABLE", "1")
 
 from .agent import AsyncTimeCopilot, TimeCopilot  # noqa: E402
+from .evaluation import EvalConfig  # noqa: E402
 from .forecaster import TimeCopilotForecaster  # noqa: E402
 from .models.utils.design import Design  # noqa: E402
 
-__all__ = ["AsyncTimeCopilot", "Design", "TimeCopilot", "TimeCopilotForecaster"]
+__all__ = [
+    "AsyncTimeCopilot",
+    "Design",
+    "EvalConfig",
+    "TimeCopilot",
+    "TimeCopilotForecaster",
+]

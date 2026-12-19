@@ -130,6 +130,14 @@ def dm_summary(
             )
         except ZeroVarianceException:
             stat, p = 0.0, 1.0
+        except (ValueError, ZeroDivisionError):
+            # too few forecasts for the horizon (the Harvey correction needs
+            # more points than 2h): no test rather than a crash
+            lines.append(
+                f"Diebold-Mariano {best} vs {other}: not computed (too few "
+                f"forecasts, {len(losses)}, for a horizon of {h})"
+            )
+            continue
         lines.append(
             f"Diebold-Mariano {best} vs {other}: stat={stat:.2f}, p-value={p:.3f} "
             f"(H0 equal accuracy; {verdict(p)})"

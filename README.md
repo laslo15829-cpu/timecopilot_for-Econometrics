@@ -199,7 +199,7 @@ timecopilot --llm openai:gpt-4o-mini
 | Forecast | point forecast and intervals | variance, sigma, 99% VaR and ES |
 | Anomalies | values outside the model's own out-of-sample interval | 99% VaR exceedances, Kupiec and Christoffersen tests |
 
-Every model that is not tagged `optional` (statistical and econometric models; the arch and statsmodels variance models) is always compared, whatever the LLM asks. The LLM may add optional models (machine learning, neural, foundation) within a time budget. The selected model must be the one with the lowest score: the code checks the LLM's choice and sends it back otherwise.
+Every model that is not tagged `optional` (statistical and econometric models; the arch and statsmodels variance models) is always compared, whatever the LLM asks. The LLM may add optional models (machine learning, neural, foundation) within a time budget. The selected model must be the one with the lowest score: the code checks the LLM's choice and sends it back otherwise; if the LLM still names another model on its last try, the code selects the lowest score itself and the report says so.
 
 See [How it works](docs/getting-started/introduction.md), and the [mean](docs/guide/mean.md) and [variance](docs/guide/variance.md) guides.
 
@@ -259,6 +259,7 @@ See the [model hub](docs/model-hub.md) for every model, its tags and its package
 | `result.features_df` | tsfeatures of each series |
 | `result.fits` | fitted variance models (parameters, law, persistence) |
 | `result.compare_note`, `result.forecast_note`, `result.preprocessing_note` | the texts of the tests, of the estimated model and of the preprocessing |
+| `result.config` | the `EvalConfig` of the run (windows, test days, time budgets, threshold of failed estimations), also written at the end of the report |
 
 See [reports and LLM guards](docs/guide/reports.md).
 
@@ -276,7 +277,7 @@ Measured on a CPU without GPU, on the bundled datasets of statsmodels and arch:
 | Mean comparison of the 19 models always compared on one series | 144 monthly points | about 5 s |
 | Full variance analysis with Gemini, models always compared | about 20 years of daily returns, Google Colab (1 CPU core) | 8 to 12 min |
 
-The LLM calls add their own latency. The optional models run within `time_budget` (7 minutes by default for the variance; no limit for the mean). See [compute time](docs/guide/compute-time.md).
+The LLM calls add their own latency. The optional models run within a time budget (7 minutes by default for each target, see `EvalConfig`). See [compute time](docs/guide/compute-time.md).
 
 ---
 

@@ -88,19 +88,25 @@ of the model selected repeats the same number of one-day-ahead forecasts, so
 it fits in the second half."""
 
 
-def _periods(df: pd.DataFrame) -> tuple[int, int]:
+def _periods(df: pd.DataFrame, test_days: int = TEST_DAYS) -> tuple[int, int]:
     """(selection days, backtest days) per series.
 
     The VaR backtest uses the last n_bt days. The models are compared on the
     n_sel days just before, so the backtest judges a choice made without its
-    days. Each period keeps at least TEST_DAYS days of estimation before it.
+    days. Each period keeps at least `test_days` days (TEST_DAYS by default)
+    of estimation before it.
     A series too short for two periods (under 550 days) gets n_sel = 0: the
     comparison then uses the backtest days too, and the texts say so.
     """
     shortest = int(df.groupby("unique_id").size().min())
-    n_bt = min(TEST_DAYS, shortest - TEST_DAYS)
-    n_sel = min(TEST_DAYS, shortest - n_bt - TEST_DAYS)
+    n_bt = min(test_days, shortest - test_days)
+    n_sel = min(test_days, shortest - n_bt - test_days)
     return (n_sel if n_sel >= 50 else 0), n_bt
+
+
+def _test_days(dataset) -> int:
+    """The test days of a run (EvalConfig.test_days, TEST_DAYS by default)."""
+    return int(getattr(dataset, "test_days", TEST_DAYS))
 
 
 def _drop_last(df: pd.DataFrame, n: int) -> pd.DataFrame:
@@ -111,7 +117,7 @@ def _drop_last(df: pd.DataFrame, n: int) -> pd.DataFrame:
 def history(dataset) -> pd.DataFrame:
     """The returns before every evaluation day (selection and backtest): the
     diagnostics use only this part."""
-    n_sel, n_bt = _periods(dataset.df)
+    n_sel, n_bt = _periods(dataset.df, _test_days(dataset))
     return _drop_last(dataset.df, n_sel + n_bt) if n_bt >= 50 else dataset.df
 
 
@@ -283,7 +289,7 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
         eval_df, the forecasts compared (one-day-ahead, or the windows of a
         short series) and the text of the tests.
     """
-    n_sel, n_bt = _periods(dataset.df)
+    n_sel, n_bt = _periods(dataset.df, _test_days(dataset))
     budget = getattr(dataset, "time_budget", None)
     skipped: list[str] = []
     fallback: dict[str, float] = {}
@@ -348,7 +354,7 @@ def _compare_short(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, 
     shortest = int(dataset.df.groupby("unique_id").size().min())
     note = (
         f"Series too short for the one-day-ahead protocol ({shortest} returns, "
-        f"{TEST_DAYS + 50} needed): QLIKE over {n_windows} window(s) of "
+        f"{_test_days(dataset) + 50} needed): QLIKE over {n_windows} window(s) of "
         f"{dataset.h} days, each model re-estimated before each window. No "
         "separate days are kept for the VaR backtest."
     )
@@ -460,7 +466,7 @@ def detect(dataset, model, level: int) -> tuple[pd.DataFrame | None, str]:
     the VaR it forecasts (1 - ALPHA): the `level` asked by the caller (the
     LLM's tool argument) is not used, so that the backtest always checks the
     VaR given in the forecast, whatever the LLM passes."""
-    n_sel, n_bt = _periods(dataset.df)
+    n_sel, n_bt = _periods(dataset.df, _test_days(dataset))
     if n_bt < 50:
         return None, "Series too short for a VaR backtest (need 300 days)."
     alpha = ALPHA
@@ -575,14 +581,16 @@ def report(result) -> str:
         lines += ["```", result.fcst_df.to_string(index=False), "```"]
     lines += [out.risk_analysis or "", ""]
     lines += ["## VaR backtest", out.anomaly_analysis, ""]
+    config = getattr(result, "config", None)
+    days = config.test_days if config is not None else TEST_DAYS
     lines += [
         "## Limits",
         "Returns are assumed to have zero mean. The VaR is parametric, from the "
         "fitted innovation law. In the model comparison and the backtest, each "
         f"model is re-estimated every day on a rolling window (the returns before "
-        f"the last {TEST_DAYS} days, moved one day at a time); AutoGARCH chooses "
+        f"the last {days} days, moved one day at a time); AutoGARCH chooses "
         "its specification once, on the first window. The models are compared "
-        f"on the {TEST_DAYS} days before the backtest period, so the backtest days are "
+        f"on the {days} days before the backtest period, so the backtest days are "
         "not used to choose (unless the series is too short, as then said). "
         "Diagnostics use only the returns before these days. Models on log(r**2) "
         "(names ending in Vol) estimate no innovation law: their VaR uses the "

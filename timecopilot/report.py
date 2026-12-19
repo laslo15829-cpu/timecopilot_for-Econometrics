@@ -278,6 +278,8 @@ if TYPE_CHECKING:
         forecast_note: str | None
         preprocessing_note: str | None
         selection_note: str | None
+        config: Any
+        """The EvalConfig of the run."""
         report: str
         plot: Callable[[], Any]
         figure: Any

@@ -24,6 +24,14 @@ def verdict(p: float, level: float = VERDICT_LEVEL) -> str:
     return f"H0 {word} at {100 * level:g}%"
 
 
+def per_metric(eval_df: pd.DataFrame) -> pd.DataFrame:
+    """Scores averaged over the series, one row per metric. The ids are
+    dropped first: numeric ids (a CSV with ids 0, 1...) were averaged with
+    the scores as if they were a model."""
+    eval_df = eval_df.drop(columns="unique_id", errors="ignore")
+    return eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+
+
 def check_no_nan(forecast_df: pd.DataFrame, models: list[str]) -> None:
     """ValueError if a model has missing forecasts (they would bias the scores)."""
     for model in models:

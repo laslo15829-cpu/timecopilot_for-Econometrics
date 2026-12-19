@@ -84,3 +84,8 @@ What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 8
 - First CI run on the fork: ruff, mypy and the type stubs added to the dev dependencies; tests that counted the Python 3.11+ foundation models or needed IPython now pass on Python 3.10.
 - README: CI, PyPI and licence badges; the logo is linked by its full address so that it shows on PyPI.
 - Version 0.1.1 (0.1.0 was published on PyPI on 2026-12-19 from the tag `v0.01`).
+
+## PR 23: numeric series ids (2026-12-19)
+
+- A CSV whose series ids are numbers (0, 1...) made `analyze` and the `timecopilot forecast` command fail on both targets: the ids were averaged with the scores as if they were a model, and the validator then asked for the model `unique_id`. The ids are now dropped before the scores are averaged (`measures.per_metric`).
+- `tests/test_cli.py`: the command run on CSV files with a scripted LLM, mean and variance targets.

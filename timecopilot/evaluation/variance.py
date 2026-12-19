@@ -27,6 +27,7 @@ from .measures import (
     looks_like_prices,
     mcs_summary,
     mean_path,
+    per_metric,
     qlike,
     qlike_pointwise,
     tail_factors,
@@ -314,7 +315,7 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, str]:
     ]
     cv = cv.drop(columns=excluded)
     eval_df = score(cv, dataset.df, aliases)
-    eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+    eval_df = per_metric(eval_df)
     note = (
         f"QLIKE of {n_sel or n_bt} one-day-ahead forecasts per series. "
         + _period_text(n_sel, n_bt)
@@ -350,7 +351,7 @@ def _compare_short(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame | None, 
     )
     aliases = [m.alias for m in models if m.alias in cv.columns]
     eval_df = score(cv, dataset.df, aliases)
-    eval_df = eval_df.groupby(["metric"], as_index=False).mean(numeric_only=True)
+    eval_df = per_metric(eval_df)
     shortest = int(dataset.df.groupby("unique_id").size().min())
     note = (
         f"Series too short for the one-day-ahead protocol ({shortest} returns, "

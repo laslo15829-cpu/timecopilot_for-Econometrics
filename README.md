@@ -1,9 +1,12 @@
 <p align="center">
-  <img src="docs/assets/logos/timecopilot-econometrics-light.svg" alt="TimeCopilot for Econometrics" width="2000">
+  <img src="https://raw.githubusercontent.com/laslo15829-cpu/timecopilot_for-Econometrics/main/docs/assets/logos/timecopilot-econometrics-light.svg" alt="TimeCopilot for Econometrics" width="2000">
 </p>
 
 # TimeCopilot for Econometrics
 
+[![CI](https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/actions/workflows/ci.yaml)
+[![PyPI](https://img.shields.io/pypi/v/timecopilot-econometrics)](https://pypi.org/project/timecopilot-econometrics/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/laslo15829-cpu/timecopilot_for-Econometrics/blob/main/docs/examples/colab-quickstart.ipynb)
 
 *A forecasting and estimation agent for economic and financial time series: one model zoo, two targets (the level and the conditional variance), and every number written by the code.*
@@ -37,7 +40,13 @@ Everything comes from maintained Python packages: no R, no hand-written estimato
 
 ## Installation
 
-The fork is installed from GitHub (`pip install timecopilot` installs the upstream package, without the econometric layer):
+The fork is on PyPI under its own name (`pip install timecopilot` installs the upstream package, without the econometric layer):
+
+```bash
+pip install timecopilot-econometrics
+```
+
+or the latest code from GitHub:
 
 ```bash
 pip install "git+https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git"
@@ -51,7 +60,7 @@ cd timecopilot_for-Econometrics
 pip install -e .
 ```
 
-- The distribution is named `timecopilot-econometrics` (version 0.1.0 and later); the import name stays `timecopilot`. It replaces the upstream package `timecopilot` in an environment: uninstall that one first (`pip uninstall timecopilot`). The release workflow publishes it to PyPI on a `v*` tag; until the first release, install it from GitHub as above.
+- The distribution is named `timecopilot-econometrics` (version 0.1.0 and later); the import name stays `timecopilot`. It replaces the upstream package `timecopilot` in an environment: uninstall that one first (`pip uninstall timecopilot`). It is on PyPI: `pip install timecopilot-econometrics`; the release workflow publishes a new version on each `v*` tag.
 - Python 3.10 to 3.13. The package is tested under Python 3.10 and 3.13 (the version of Google Colab).
 - The double machine learning estimators (`DoubleMLPLR`, `LinearDMLCATE`) and the marginal effects of `OLSX` need Python 3.12 or later: DoubleML, EconML and marginaleffects are installed only there.
 - The agent needs an LLM that supports tool calls. Any provider supported by [pydantic-ai](https://ai.pydantic.dev/models/overview/) works (OpenAI, Anthropic, Google Gemini, Mistral, Ollama, AWS Bedrock…). Set the provider's key as an environment variable, for example `OPENAI_API_KEY` or `GOOGLE_API_KEY`. `estimate` never calls the LLM, but `TimeCopilot(llm=...)` builds the provider's client, which needs its key: without one, pass `llm="test"` (pydantic-ai's placeholder model, never called by `estimate`).

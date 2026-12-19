@@ -126,7 +126,7 @@ license = "MIT"
 name = "timecopilot-econometrics"
 readme = "README.md"
 requires-python = ">=3.10"
-version = "0.1.0"
+version = "0.1.1"
 
 [project.urls]
 Homepage = "https://github.com/laslo15829-cpu/timecopilot_for-Econometrics"

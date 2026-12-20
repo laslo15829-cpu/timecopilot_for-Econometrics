@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-20",
+  "timecopilot": {
+    "upstream_main_sha": "829a1293bf3fe9db6b6d5d3a09fa47cf8c5da0a2",
+    "latest_tag": "v0.0.43",
+    "pypi_version": "0.0.43"
+  },
+  "foundationforecast": {
+    "head_sha": "c20c7466d28bb340153a2c785bf7972e68bdf34f",
+    "latest_tag": "v0.1.26",
+    "pypi_version": "0.1.26"
+  },
+  "fork_main": {
+    "sha": "bc7c7ab3f8e03372385cc939c4536cfe22eb76bc",
+    "foundationforecast_required_pyproject": ">=0.1.26",
+    "foundationforecast_locked_uv_lock": "0.1.26",
+    "merge_base_with_upstream_main": "829a1293bf3fe9db6b6d5d3a09fa47cf8c5da0a2",
+    "upstream_commits_missing_from_fork": 0,
+    "fork_commits_ahead_of_upstream": 216
+  },
+  "previous_reference": {
+    "source": "maintenance/derive.csv (2026-12-14)",
+    "upstream_commit": "829a129",
+    "foundationforecast_pypi": "0.1.26"
+  },
+  "new_upstream_commits_since_previous": 0
+}

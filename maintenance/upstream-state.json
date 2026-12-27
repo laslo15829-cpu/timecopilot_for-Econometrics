@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-20",
+  "date": "2026-12-27",
   "timecopilot": {
     "upstream_main_sha": "829a1293bf3fe9db6b6d5d3a09fa47cf8c5da0a2",
     "latest_tag": "v0.0.43",
@@ -19,7 +19,7 @@
     "fork_commits_ahead_of_upstream": 216
   },
   "previous_reference": {
-    "source": "maintenance/derive.csv (2026-12-14)",
+    "source": "maintenance/upstream-state.json (2026-12-20)",
     "upstream_commit": "829a129",
     "foundationforecast_pypi": "0.1.26"
   },

@@ -1,3 +1,5 @@
+import importlib
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -189,3 +191,13 @@ def test_stochvol_is_calibrated_like_the_true_model():
     # variance of t(6) returns by about 14%; the bound catches a regression
     # back to the old 0.44-0.8 range without claiming perfect calibration.
     assert 0.8 < np.sum(sv) / np.sum(garch) < 1.1
+
+
+@pytest.mark.parametrize("name", foundation.variance.__all__)
+def test_foundation_variance_import_paths(name):
+    """Each XVol is in the package, in variance.py and next to its model X."""
+    model = getattr(foundation, name.removesuffix("Vol"))
+    module = importlib.import_module(model.__module__)
+    assert module.__name__ != foundation.__name__
+    assert getattr(module, name) is getattr(foundation, name)
+    assert getattr(foundation.variance, name) is getattr(foundation, name)

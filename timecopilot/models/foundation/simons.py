@@ -1,6 +1,6 @@
 from foundationforecast.models.simons import Simons as _Simons
 
-from ..utils.forecaster import Forecaster, LogVarianceForecaster
+from ..utils.forecaster import Forecaster
 
 
 class Simons(_Simons, Forecaster):
@@ -9,13 +9,4 @@ class Simons(_Simons, Forecaster):
     exogenous = True
 
 
-class SimonsVol(LogVarianceForecaster):
-    """Simons on log(r**2), for the variance target."""
-
-    supported_targets = frozenset({"variance"})
-
-    def __init__(self, alias: str = "SimonsVol", context: int = 1024, **kwargs):
-        super().__init__(Simons(**kwargs), alias, context)
-
-
-__all__ = ["Simons", "SimonsVol"]
+__all__ = ["Simons"]

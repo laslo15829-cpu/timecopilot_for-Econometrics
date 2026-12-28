@@ -6,7 +6,6 @@ The models are used only through the VolatilityForecaster contract:
 `forecast`, `fits_` and `one_step_variance`.
 """
 
-import multiprocessing
 import re
 import time
 
@@ -35,6 +34,7 @@ from .measures import (
     variance_error_tests,
     verdict,
 )
+from .process import call_until
 
 BASELINE = "EWMA"
 METRIC = "QLIKE"
@@ -172,21 +172,16 @@ def _one_step_until(model, ys: list[np.ndarray], n_test: int, deadline):
     time.perf_counter() value; None: no limit).
 
     The models that are not `optional` run in this process, with no limit.
-    An optional model runs in a spawned process (so that a GPU already used
-    here works there too), stopped at the deadline.
+    An optional model runs in a new process, stopped at the deadline (see
+    process.call_until).
     """
     if not getattr(model, "optional", False) or deadline in (None, float("inf")):
         return _one_step_all(model, ys, n_test)
     left = deadline - time.perf_counter()
-    if left <= 0:
-        return None
-    pool = multiprocessing.get_context("spawn").Pool(1)
     try:
-        return pool.apply_async(_one_step_all, (model, ys, n_test)).get(left)
-    except multiprocessing.TimeoutError:
+        return call_until(left, _one_step_all, model, ys, n_test)
+    except TimeoutError:
         return None
-    finally:
-        pool.terminate()
 
 
 def one_step_cv(

@@ -2,7 +2,6 @@
 against SeasonalNaive, Diebold-Mariano and MCS, anomalies from out-of-sample
 errors."""
 
-import multiprocessing
 import time
 from functools import partial
 
@@ -33,6 +32,7 @@ from .measures import (
     verdict,
     vif,
 )
+from .process import call_until
 
 BASELINE = "SeasonalNaive"
 METRIC = "MASE"
@@ -46,8 +46,10 @@ foundation) on top of the models always compared, which run in full."""
 INSTRUCTIONS = """
 - cross_validation_tool always compares every model that is not optional
   (statistical and econometric models), with the baseline. Optional models
-  (ML, neural, foundation, ensembles): {optional}. Name some of them only to
-  add them to the comparison.
+  (ML, neural, foundation, ensembles): {optional}. Name those that the user
+  asks for, else two or three that suit the length and the features of the
+  series. They run one after the other, in the order given, within a time
+  budget: the most promising first.
 - model_details and forecast_analysis: quote only numbers returned by the
   tools, and do not state test results in words (significant, stationary,
   rejected, outperforms...): the report gives every test result from its
@@ -316,53 +318,58 @@ def _selection(cv: pd.DataFrame, n: int):
 
 
 def _within_budget(
-    dataset, models, n: int, budget: float | None
-) -> tuple[list[pd.DataFrame], list[str]]:
+    dataset, models, n: int, deadline: float | None
+) -> tuple[list[pd.DataFrame], list[str], dict[str, str]]:
     """Cross-validation of the optional models, one after the other, each in a
-    spawned process stopped when `budget` seconds (from the first one) are
-    spent. None or inf: no limit, in this process.
+    new process stopped at `deadline` (a time.perf_counter() value; None: no
+    limit, in this process). A model that fails (a series too short for it, a
+    download refused) does not stop the others.
 
     Returns:
-        The cross-validation of each model that ended in time, and the aliases
-        of the others.
+        The cross-validation of each model that ended in time, the aliases of
+        those stopped or not started, and the error of each one that failed.
     """
-    if budget is None or budget == float("inf"):
-        return [_cross_validation(dataset, [m], n) for m in models], []
-    deadline = time.perf_counter() + budget
-    parts, skipped = [], []
+    parts, skipped, failed = [], [], {}
     for model in models:
-        left = deadline - time.perf_counter()
-        if left <= 0:
-            skipped.append(model.alias)
-            continue
-        pool = multiprocessing.get_context("spawn").Pool(1)
         try:
-            job = pool.apply_async(_cross_validation, (dataset, [model], n))
-            parts.append(job.get(left))
-        except multiprocessing.TimeoutError:
+            if deadline is None:
+                part = _cross_validation(dataset, [model], n)
+            else:
+                left = deadline - time.perf_counter()
+                part = call_until(left, _cross_validation, dataset, [model], n)
+            check_no_nan(part, [model.alias])
+            parts.append(part)
+        except TimeoutError:
             skipped.append(model.alias)
-        finally:
-            pool.terminate()
-    return parts, skipped
+        except Exception as error:  # noqa: BLE001 - named in the text of the tests
+            reason = " ".join(str(error).split())[:200]
+            failed[model.alias] = f"{type(error).__name__}: {reason}"
+    return parts, skipped, failed
 
 
-def _cross_validation_all(dataset, models, n: int) -> tuple[pd.DataFrame, list[str]]:
+def _cross_validation_all(
+    dataset, models, n: int
+) -> tuple[pd.DataFrame, list[str], dict[str, str]]:
     """The models that are not optional, in full, then the optional ones
     within the time budget of the run (`dataset.time_budget`, see
-    EvalConfig.time_budget_mean). Returns the forecasts and the aliases of
-    the optional models not compared."""
+    EvalConfig.time_budget_mean); sets `dataset.deadline`, which the anomaly
+    detection of an optional model shares. Returns the forecasts, the aliases
+    of the optional models stopped by the budget, and the errors of those that
+    failed."""
     required = [m for m in models if not m.optional]
     optional = [m for m in models if m.optional]
     cv = _cross_validation(dataset, required, n)
-    if not optional:
-        return cv, []
-    parts, skipped = _within_budget(
-        dataset, optional, n, getattr(dataset, "time_budget", None)
-    )
+    # the budget starts once every required model has run
+    budget = getattr(dataset, "time_budget", None)
+    if budget is None or budget == float("inf"):
+        dataset.deadline = None
+    else:
+        dataset.deadline = time.perf_counter() + budget
+    parts, skipped, failed = _within_budget(dataset, optional, n, dataset.deadline)
     keys = ["unique_id", "ds", "cutoff"]
     for part in parts:
         cv = cv.merge(part.drop(columns="y"), on=keys, how="left")
-    return cv, skipped
+    return cv, skipped, failed
 
 
 def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
@@ -378,9 +385,10 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
     models, left_out = usable(dataset, models)
     n = n_windows(dataset)
     train = history(dataset)
-    cv, skipped = _cross_validation_all(dataset, models, n)
-    models = [m for m in models if m.alias not in skipped]
+    cv, skipped, failed = _cross_validation_all(dataset, models, n)
+    models = [m for m in models if m.alias not in skipped and m.alias not in failed]
     cv = cv.dropna(subset=["y"])  # unscored
+    dataset.cv = cv
     cv = _add_scale(cv, train, dataset.seasonality)
     aliases = [m.alias for m in models]
     sel, _ = _selection(cv, n)
@@ -409,6 +417,9 @@ def compare(dataset, models) -> tuple[pd.DataFrame, pd.DataFrame, str]:
         note.append(
             f"Not compared (time budget of the analysis reached): {', '.join(skipped)}."
         )
+    if failed:
+        errors = "; ".join(f"{m} ({error})" for m, error in failed.items())
+        note.append(f"Not compared (failed on these data): {errors}.")
     return eval_df, cv, "\n".join(filter(None, note))
 
 
@@ -482,9 +493,11 @@ def _series_anomalies(model, series, freq: str, h: int, level: int, first: int):
                 h=h,
                 freq=freq,
                 n_windows=windows,
-                level=[level],
+                # the bounds come from the errors (_calibrated_bounds): the
+                # optional models, some without intervals, are not asked any
+                level=None if model.optional else [level],
             )
-            if f"{model.alias}-lo-{level}" not in cv.columns:
+            if not model.optional and f"{model.alias}-lo-{level}" not in cv.columns:
                 raise ValueError(f"{model.alias} gave no interval.")
             return cv
         except Exception:
@@ -533,7 +546,6 @@ def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
     model, on those of all the series side by side)."""
     h = dataset.seasonality
     first_fit = 2 * h
-    lo, hi = f"{model.alias}-lo-{level}", f"{model.alias}-hi-{level}"
     parts = []
     if model.multivariate:
         if not joint(dataset):
@@ -559,25 +571,48 @@ def _out_of_sample_anomalies(dataset, model, level: int) -> pd.DataFrame:
             parts.append(
                 _series_anomalies(model, series, dataset.freq, h, level, first)
             )
-    cv = _calibrated_bounds(pd.concat(parts, ignore_index=True), model.alias, level)
-    cv[f"{model.alias}-anomaly"] = (cv["y"] < cv[lo]) | (cv["y"] > cv[hi])
-    return cv[
-        [
-            "unique_id",
-            "ds",
-            "cutoff",
-            "y",
-            model.alias,
-            lo,
-            hi,
-            f"{model.alias}-anomaly",
-        ]
-    ]
+    return _flagged(pd.concat(parts, ignore_index=True), model.alias, level)
+
+
+def _flagged(cv: pd.DataFrame, alias: str, level: int) -> pd.DataFrame:
+    """The out-of-sample forecasts of one model with their bounds at `level`
+    and the values outside them."""
+    lo, hi, flag = f"{alias}-lo-{level}", f"{alias}-hi-{level}", f"{alias}-anomaly"
+    cv = _calibrated_bounds(cv, alias, level)
+    cv[flag] = (cv["y"] < cv[lo]) | (cv["y"] > cv[hi])
+    return cv[["unique_id", "ds", "cutoff", "y", alias, lo, hi, flag]]
+
+
+COMPARISON_WINDOWS_NOTE = (
+    "Anomalies looked for in the comparison windows only: the model could not "
+    "be run over the whole history within the time budget."
+)
+
+
+def _anomalies(dataset, model, level: int) -> pd.DataFrame:
+    """_out_of_sample_anomalies. For an optional model, within what is left of
+    the time budget; else over the windows of the comparison, whose forecasts
+    are already known (`attrs["note"]` says so)."""
+    if not model.optional:
+        return _out_of_sample_anomalies(dataset, model, level)
+    cv = getattr(dataset, "cv", None)
+    deadline = getattr(dataset, "deadline", None)
+    try:
+        if deadline is None:
+            return _out_of_sample_anomalies(dataset, model, level)
+        left = deadline - time.perf_counter()
+        return call_until(left, _out_of_sample_anomalies, dataset, model, level)
+    except Exception:
+        if cv is None or model.alias not in cv.columns:
+            raise
+    out = _flagged(cv.reset_index(drop=True), model.alias, level)
+    out.attrs["note"] = COMPARISON_WINDOWS_NOTE
+    return out
 
 
 def detect(dataset, model, level: int) -> tuple[pd.DataFrame, str]:
     """Points outside the out-of-sample bounds at `level` (see _calibrated_bounds)."""
-    anomalies_df = _out_of_sample_anomalies(dataset, ready(dataset, model), level)
+    anomalies_df = _anomalies(dataset, ready(dataset, model), level)
     alias = model.alias
     anomaly_count = anomalies_df[f"{alias}-anomaly"].sum()
     total_points = len(anomalies_df)
@@ -594,6 +629,8 @@ def detect(dataset, model, level: int) -> tuple[pd.DataFrame, str]:
         output += f" Anomalies detected at timestamps: {timestamps}"
         if len(anomalies) > 10:
             output += f" and {len(anomalies) - 10} more."
+    if note := anomalies_df.attrs.get("note"):
+        output += " " + note
     return anomalies_df, output
 
 
@@ -641,6 +678,8 @@ def factual_text(result) -> dict[str, str]:
             for c in result.anomalies_df.columns
             if c.endswith("-anomaly")
         )
+        if anomaly_note := result.anomalies_df.attrs.get("note"):
+            out["anomaly_analysis"] += f". {anomaly_note}"
     return out
 
 

@@ -89,3 +89,13 @@ What TimeCopilot for Econometrics adds to upstream TimeCopilot v0.0.43 (commit 8
 
 - A CSV whose series ids are numbers (0, 1...) made `analyze` and the `timecopilot forecast` command fail on both targets: the ids were averaged with the scores as if they were a model, and the validator then asked for the model `unique_id`. The ids are now dropped before the scores are averaged (`measures.per_metric`).
 - `tests/test_cli.py`: the command run on CSV files with a scripted LLM, mean and variance targets.
+
+## Optional models for the level (2026-12-28)
+
+- The machine learning, neural and foundation models are in `DEFAULT_MODELS`: the LLM adds some of them to the comparison of the mean, within the time budget (7 minutes), as for the variance. TimeGPT and TabPFN, which need an account, are not.
+- `TimesFM(...)` kept the class of foundationforecast, without the tags of the zoo, and could not be used in `TimeCopilot`; fixed.
+- An optional model that fails no longer stops the analysis: it is named in the report with its error.
+- The machine learning and neural models search their hyperparameters once per cross-validation (`SearchOnce`), not in every window. In the default list, the neural models use a short search (`quick()`).
+- Anomalies with a selected model that gives no intervals (machine learning, neural): the bounds come from its out-of-sample errors.
+- The optional models of both targets run in a new process (`evaluation/process.py`) that does not run the user's script again: no `if __name__ == "__main__"` needed.
+- `estimate` without `models=` leaves the optional models out for the mean too, as for the variance.

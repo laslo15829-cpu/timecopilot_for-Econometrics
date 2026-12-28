@@ -15,7 +15,7 @@ Every guide states its compute time at the top; this page gathers the measuremen
 
 ## What drives the time
 
-**Mean target.** Each model is fitted once per cross-validation window (5 windows) and once for the forecast; Auto models choose their specification once, then only re-estimate coefficients. The anomaly detection refits the selected model over rolling windows of one season. Optional models: machine learning models run an Optuna search; neural models train with early stopping; foundation models need a GPU to be fast.
+**Mean target.** Each model is fitted once per cross-validation window (5 windows) and once for the forecast; Auto models choose their specification once, then only re-estimate coefficients. The anomaly detection refits the selected model over rolling windows of one season. Optional models: machine learning models run an Optuna search; neural models train 3 trials of 200 to 300 steps, then once per window; foundation models download their weights at first use, and are faster on a GPU. They run one after the other within `time_budget` (7 minutes by default), which also covers the anomaly detection of an optional model; the final fit of the selected model comes on top.
 
 **Variance target.** Every model is re-estimated every day over 250 selection days and 250 backtest days (about 500 estimations per model), which dominates. The arch models take milliseconds per fit; StochVol and the statistical log(r²) models take longer. Optional models run within `time_budget` (default 7 minutes, on top of the required models), in separate processes stopped at the deadline:
 

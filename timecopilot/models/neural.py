@@ -2,6 +2,7 @@ import os
 from typing import ClassVar
 
 import numpy as np
+import optuna
 import pandas as pd
 from neuralforecast import NeuralForecast
 from neuralforecast.auto import (
@@ -23,9 +24,20 @@ from neuralforecast.common._base_model import BaseModel as NeuralForecastModel
 from neuralforecast.losses.pytorch import MAE, MSE, MQLoss
 from ray import tune
 
-from .utils.forecaster import Forecaster, LogVarianceForecaster, QuantileConverter
+from .utils.forecaster import LogVarianceForecaster, QuantileConverter, SearchOnce
 
 os.environ["NIXTLA_ID_AS_COL"] = "true"
+
+SEARCH_SEED = 0
+"""Seed of the hyperparameter search in `forecast` (reproducible forecasts)."""
+
+
+def best_config(auto) -> dict:
+    """Best configuration found by a fitted neuralforecast Auto model, read as
+    BaseAuto.fit reads it before its final fit."""
+    if auto.backend == "ray":
+        return auto.results.get_best_result().config
+    return auto.results.best_trial.user_attrs["ALL_PARAMS"]
 
 
 def run_neuralforecast_model(
@@ -34,12 +46,23 @@ def run_neuralforecast_model(
     freq: str,
     alias: str,
     qc: QuantileConverter,
+    found: dict | None = None,
 ) -> pd.DataFrame:
+    """`found`: the search shared by the windows of a cross-validation (see
+    SearchOnce); None: a search on `df`."""
+    if getattr(model, "backend", None) == "optuna":
+        # the same search on the same data, as mlforecast does
+        model.search_alg = optuna.samplers.TPESampler(seed=SEARCH_SEED)
+    if found:
+        model = found["class"](**found["config"] | {"alias": alias})
     nf = NeuralForecast(
         models=[model],
         freq=freq,
     )
     nf.fit(df=df)
+    if found == {}:
+        fitted = nf.models[0]  # the fitted copy kept by NeuralForecast
+        found.update({"class": fitted.cls_model, "config": best_config(fitted)})
     fcst_df = nf.predict()
     median_col = f"{alias}-median"
     if median_col in fcst_df.columns:
@@ -48,7 +71,27 @@ def run_neuralforecast_model(
     return fcst_df
 
 
-class AutoNHITS(Forecaster):
+class AutoNeural(SearchOnce):
+    """Shared part of the neuralforecast Auto models of the level."""
+
+    num_samples: int
+    overrides: dict | None = None
+    """Ray Tune entries that replace those of neuralforecast's default search
+    space in `forecast` (None: that space as it is)."""
+    small: ClassVar[dict] = {}
+    """Entries of a small network, for `quick`."""
+
+    def quick(self) -> "AutoNeural":
+        """This model with a short search, to be compared within the time
+        budget of the agent: 3 trials of 200 or 300 steps of a small network.
+        The search of neuralforecast (10 trials of 500 to 2,000 steps) alone
+        takes the 7 minutes of the budget on a CPU."""
+        self.num_samples = 3
+        self.overrides = {"max_steps": tune.choice([200, 300]), **self.small}
+        return self
+
+
+class AutoNHITS(AutoNeural):
     """AutoNHITS forecaster using NeuralForecast.
 
     Notes:
@@ -60,6 +103,7 @@ class AutoNHITS(Forecaster):
     supported_targets = frozenset({"mean"})
 
     optional = True
+    small = {"mlp_units": tune.choice([3 * [[64, 64]], 3 * [[128, 128]]])}
 
     def __init__(
         self,
@@ -165,16 +209,17 @@ class AutoNHITS(Forecaster):
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
         fcst_df = run_neuralforecast_model(
-            model=self.auto_model(h, loss),
+            model=self.auto_model(h, loss, self.overrides),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
             qc=qc,
+            found=self.found_,
         )
         return fcst_df
 
 
-class AutoTFT(Forecaster):
+class AutoTFT(AutoNeural):
     """AutoTFT forecaster using NeuralForecast.
 
     Notes:
@@ -186,6 +231,10 @@ class AutoTFT(Forecaster):
     supported_targets = frozenset({"mean"})
 
     optional = True
+    small = {
+        "hidden_size": tune.choice([32, 64]),
+        "windows_batch_size": tune.choice([128]),
+    }
 
     def __init__(
         self,
@@ -290,16 +339,17 @@ class AutoTFT(Forecaster):
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
         fcst_df = run_neuralforecast_model(
-            model=self.auto_model(h, loss),
+            model=self.auto_model(h, loss, self.overrides),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
             qc=qc,
+            found=self.found_,
         )
         return fcst_df
 
 
-class AutoNBEATS(Forecaster):
+class AutoNBEATS(AutoNeural):
     """AutoNBEATS forecaster using NeuralForecast.
 
     Notes:
@@ -311,6 +361,7 @@ class AutoNBEATS(Forecaster):
     supported_targets = frozenset({"mean"})
 
     optional = True
+    small = {"mlp_units": tune.choice([3 * [[64, 64]], 3 * [[128, 128]]])}
 
     def __init__(
         self,
@@ -417,16 +468,17 @@ class AutoNBEATS(Forecaster):
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
         fcst_df = run_neuralforecast_model(
-            model=self.auto_model(h, loss),
+            model=self.auto_model(h, loss, self.overrides),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
             qc=qc,
+            found=self.found_,
         )
         return fcst_df
 
 
-class AutoDeepAR(Forecaster):
+class AutoDeepAR(AutoNeural):
     """AutoDeepAR forecaster using NeuralForecast.
 
     Notes:
@@ -438,6 +490,11 @@ class AutoDeepAR(Forecaster):
     supported_targets = frozenset({"mean"})
 
     optional = True
+    small = {
+        "lstm_hidden_size": tune.choice([32, 64]),
+        "lstm_n_layers": tune.choice([1, 2]),
+        "windows_batch_size": tune.choice([64]),
+    }
 
     def __init__(
         self,
@@ -542,16 +599,17 @@ class AutoDeepAR(Forecaster):
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
         fcst_df = run_neuralforecast_model(
-            model=self.auto_model(h, loss),
+            model=self.auto_model(h, loss, self.overrides),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
             qc=qc,
+            found=self.found_,
         )
         return fcst_df
 
 
-class AutoPatchTST(Forecaster):
+class AutoPatchTST(AutoNeural):
     """AutoPatchTST forecaster using NeuralForecast.
 
     Notes:
@@ -563,6 +621,7 @@ class AutoPatchTST(Forecaster):
     supported_targets = frozenset({"mean"})
 
     optional = True
+    small = {"hidden_size": tune.choice([16, 64])}
 
     def __init__(
         self,
@@ -668,21 +727,14 @@ class AutoPatchTST(Forecaster):
         qc = QuantileConverter(level=None, quantiles=quantiles)
         loss = MQLoss(level=qc.level) if qc.level is not None else MAE()
         fcst_df = run_neuralforecast_model(
-            model=self.auto_model(h, loss),
+            model=self.auto_model(h, loss, self.overrides),
             df=df,
             freq=inferred_freq,
             alias=self.alias,
             qc=qc,
+            found=self.found_,
         )
         return fcst_df
-
-
-def best_config(auto) -> dict:
-    """Best configuration found by a fitted neuralforecast Auto model, read as
-    BaseAuto.fit reads it before its final fit."""
-    if auto.backend == "ray":
-        return auto.results.get_best_result().config
-    return auto.results.best_trial.user_attrs["ALL_PARAMS"]
 
 
 class AutoNeuralVol(LogVarianceForecaster):

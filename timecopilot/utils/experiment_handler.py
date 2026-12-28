@@ -370,7 +370,10 @@ class ExperimentDataset:
     Set by the agent."""
     deadline: float | None = None
     """time.perf_counter() value at the end of that budget, set by the
-    comparison; the VaR backtest of an optional model stops there."""
+    comparison; the VaR backtest or the anomaly detection of an optional model
+    stops there."""
+    cv: pd.DataFrame | None = None
+    """Mean target: the forecasts of every window of the comparison, set by it."""
     n_windows: int = 5
     """Mean target: rolling windows of the comparison (EvalConfig.n_windows,
     set by the agent)."""

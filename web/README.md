@@ -10,7 +10,9 @@ Finance symbol named in the question) or writes one call to TimeCopilot. That
 call is parsed, never executed: see `space/code_line.py`.
 
 The site is a launcher: it finds the data, calls the package with its default
-models and settings, and shows what it returns.
+models and settings, and shows what it returns. The agent adds machine learning,
+neural and foundation models by itself, on the CPU of the Space, within the time
+budget of the package (7 minutes).
 
 ## Set-up, once
 
@@ -36,7 +38,7 @@ Afterwards, a push to main that touches `timecopilot/`, `pyproject.toml` or
 ## Limits
 
 - The GPU time of every visitor is counted on the account of the Render token.
-  Only the foundation models added in the form use it.
+  Only the foundation models ticked in the form use it.
 - One analysis at a time; the others wait. Results stay two hours in memory and
   are lost when a side restarts.
 - Both sides sleep when unused: the first analysis of the day takes longer.

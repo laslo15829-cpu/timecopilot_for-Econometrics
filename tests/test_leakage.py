@@ -2,12 +2,21 @@
 default model of each target, values after a cutoff are changed and the
 forecasts made at that cutoff must not move."""
 
+import copy
+
 import numpy as np
 import pandas as pd
 import pytest
+from ray.tune import choice
 
-from timecopilot.agent import DEFAULT_MODELS, DEFAULT_VARIANCE_MODELS
+from timecopilot.agent import (
+    DEFAULT_MODELS,
+    DEFAULT_VARIANCE_MODELS,
+    FOUNDATION_MODELS,
+)
 from timecopilot.evaluation import mean
+from timecopilot.models.ml import AutoMLImportance
+from timecopilot.models.neural import AutoNeural
 from timecopilot.utils.experiment_handler import DatasetParams, ExperimentDatasetParser
 
 H = 6
@@ -41,12 +50,20 @@ def _cv(model, df):
 
 
 # the estimators that do not forecast (PanelFE, IV2SLS, DML...) are left out of
-# every comparison (mean.usable): they have no cross-validation to check
-FORECASTERS = [m for m in DEFAULT_MODELS if m.forecasts]
+# every comparison (mean.usable): they have no cross-validation to check. The
+# foundation models need their weights, which the CI does not download
+FORECASTERS = [
+    m for m in DEFAULT_MODELS if m.forecasts and m.alias not in FOUNDATION_MODELS
+]
 
 
 @pytest.mark.parametrize("model", FORECASTERS, ids=lambda m: m.alias)
 def test_mean_forecasts_ignore_values_after_their_cutoff(model):
+    model = copy.copy(model)
+    if isinstance(model, AutoNeural | AutoMLImportance):
+        model.num_samples = 2  # what they see does not depend on the search
+    if isinstance(model, AutoNeural):
+        model.overrides = {**(model.overrides or {}), "max_steps": choice([20])}
     base = _cv(model, _panel())
     first = base["cutoff"].min()
     shocked = _cv(model, _panel(shock=100.0, after=first))

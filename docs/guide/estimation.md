@@ -32,7 +32,7 @@ est = tc.estimate(df, models=["ARDL", "SARIMAX", "AutoETS"])
 | `target` | `"mean"` (default) or `"variance"` (then `y` holds returns; regressors are left out, with a note) |
 | `freq` | inferred from the data if `None` (pass `"B"` for daily returns) |
 | `h` | horizon the Auto machine learning models tune themselves on (default 1); nothing is forecast |
-| `models` | aliases of the models to estimate; default: all the models of the target (for the variance: those always compared) |
+| `models` | aliases of the models to estimate; default: the models of the target that are always compared (name the machine learning ones to get their importances) |
 | `design` | [`Design`][timecopilot.models.utils.design.Design], the roles of the columns for the causal estimators (see [Causal and panel estimators](causal.md)) |
 
 ## What `estimate` returns

@@ -50,20 +50,33 @@ from .models.econometrics import (
     UnobservedComponentsX,
 )
 from .models.ml import (
+    AutoCatboost,
     AutoCatboostVol,
+    AutoElasticNet,
     AutoElasticNetVol,
+    AutoLasso,
     AutoLassoVol,
+    AutoLGBM,
     AutoLGBMVol,
+    AutoLinearRegression,
     AutoLinearRegressionVol,
+    AutoRandomForest,
     AutoRandomForestVol,
+    AutoRidge,
     AutoRidgeVol,
+    AutoXGBoost,
     AutoXGBoostVol,
 )
 from .models.neural import (
+    AutoDeepAR,
     AutoDeepARVol,
+    AutoNBEATS,
     AutoNBEATSVol,
+    AutoNHITS,
     AutoNHITSVol,
+    AutoPatchTST,
     AutoPatchTSTVol,
+    AutoTFT,
     AutoTFTVol,
 )
 from .models.panel import IV2SLS, OLSX, DoubleMLPLR, LinearDMLCATE, PanelFE
@@ -122,6 +135,33 @@ from .utils.experiment_handler import (
     warn_user,
 )
 
+FOUNDATION_MODELS = [
+    name
+    for name in (
+        "Chronos",
+        "TimesFM",
+        "Moirai",
+        "TiRex",
+        "Toto",
+        "Sundial",
+        "FlowState",
+        "PatchTSTFM",
+        "Timestral",
+        "Tabby",
+        "Tafsut",
+        "T0",
+        "Kumo",
+        "Simons",
+        "CIProto",
+        "TimeH2O",
+    )
+    if hasattr(foundation, name)
+]
+"""The foundation models of both default lists: those available on this Python
+version (timecopilot/models/foundation/__init__.py imports each one only where
+its package supports the running Python, e.g. Sundial below 3.13). TimeGPT and
+TabPFN are not among them: they need an account."""
+
 DEFAULT_MODELS: list[Forecaster] = [
     ADIDA(),
     AutoARIMA(),
@@ -151,6 +191,23 @@ DEFAULT_MODELS: list[Forecaster] = [
     VAR(),
     VECM(),
     DynamicFactor(),
+    # machine learning
+    AutoLGBM(),
+    AutoXGBoost(),
+    AutoCatboost(),
+    AutoRandomForest(),
+    AutoLinearRegression(),
+    AutoRidge(),
+    AutoLasso(),
+    AutoElasticNet(),
+    # neural networks, with a search short enough for the time budget
+    AutoNHITS().quick(),
+    AutoNBEATS().quick(),
+    AutoPatchTST().quick(),
+    AutoTFT().quick(),
+    AutoDeepAR().quick(),
+    # foundation models
+    *(getattr(foundation, name)(alias=name) for name in FOUNDATION_MODELS),
     # estimators (estimate only, left out of the forecast comparison); the
     # causal ones need design=Design(...)
     PanelFE(),
@@ -159,6 +216,9 @@ DEFAULT_MODELS: list[Forecaster] = [
     DoubleMLPLR(),
     LinearDMLCATE(),
 ]
+"""Every model of the mean of the zoo that runs on this Python version. The
+comparison always takes those that are not `optional`; the LLM adds optional
+ones (ML, neural, foundation) within the agent's time budget."""
 
 DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     # arch and statsmodels
@@ -199,31 +259,8 @@ DEFAULT_VARIANCE_MODELS: list[Forecaster] = [
     AutoPatchTSTVol(),
     AutoTFTVol(),
     AutoDeepARVol(),
-    # log(r**2) envelope: foundation models available on this Python version
-    # (timecopilot/models/foundation/__init__.py imports each one only where
-    # its package supports the running Python, e.g. Sundial below 3.13)
-    *(
-        getattr(foundation, name)()
-        for name in (
-            "ChronosVol",
-            "TimesFMVol",
-            "MoiraiVol",
-            "TiRexVol",
-            "TotoVol",
-            "SundialVol",
-            "FlowStateVol",
-            "PatchTSTFMVol",
-            "TimestralVol",
-            "TabbyVol",
-            "TafsutVol",
-            "T0Vol",
-            "KumoVol",
-            "SimonsVol",
-            "CIProtoVol",
-            "TimeH2OVol",
-        )
-        if hasattr(foundation, name)
-    ),
+    # log(r**2) envelope: foundation models
+    *(getattr(foundation, f"{name}Vol")() for name in FOUNDATION_MODELS),
 ]
 """Every variance model of the zoo that runs on this Python version. The
 comparison always takes those that are not `optional` (arch, statsmodels,
@@ -1302,8 +1339,8 @@ class TimeCopilot:
             h: Horizon the Auto machine learning models tune themselves on
                 (default: 1, the one-step fit); nothing is forecast.
             models: Aliases of the models to estimate (default: all the
-                models of the target). Models without inference are named in
-                the notes.
+                models of the target that are not optional). Models without
+                inference are named in the notes.
             design: Roles of the columns for the causal estimators
                 (treatment, instruments, cluster); see `Design`.
 
@@ -1319,7 +1356,10 @@ class TimeCopilot:
         unknown = sorted(set(models or []) - set(available))
         if unknown:
             raise ValueError(f"Unknown models for target {name!r}: {unknown}")
-        chosen = [available[a] for a in models] if models else list(available.values())
+        if models:
+            chosen = [available[a] for a in models]
+        else:
+            chosen = [m for m in available.values() if not m.optional]
         table, notes, residuals = spec.estimate(df, h, freq, chosen, design)
         return EstimationResult(
             target=name,

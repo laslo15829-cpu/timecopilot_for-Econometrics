@@ -101,11 +101,12 @@
 
       <section>
         <details>
-          <summary>Ajouter des modèles de fondation</summary>
-          <p class="hint">La librairie compare ses modèles par défaut. Ceux que tu coches s'y ajoutent.</p>
-          <fieldset><legend>Calculés sur le GPU de Hugging Face</legend>
+          <summary>Require foundation models</summary>
+          <p class="hint">The agent picks a few machine learning, neural or foundation models by itself and compares them on the CPU for up to 7 minutes. Those you tick here are always compared.</p>
+          <fieldset><legend>Computed on the Hugging Face GPU</legend>
             <div id="gpu">
               <label class="check"><input type="checkbox" value="Chronos"> Chronos</label>
+              <label class="check"><input type="checkbox" value="TimesFM"> TimesFM</label>
               <label class="check"><input type="checkbox" value="Moirai"> Moirai</label>
               <label class="check"><input type="checkbox" value="TiRex"> TiRex</label>
               <label class="check"><input type="checkbox" value="Toto"> Toto</label>

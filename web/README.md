@@ -9,6 +9,9 @@ A visitor asks a question (with a CSV, or about values, a link or a Yahoo
 Finance symbol named in the question) or writes one call to TimeCopilot. That
 call is parsed, never executed: see `space/code_line.py`.
 
+The site is a launcher: it finds the data, calls the package with its default
+models and settings, and shows what it returns.
+
 ## Set-up, once
 
 1. **Hugging Face**: [create a Space](https://huggingface.co/new-space), SDK

@@ -5,7 +5,7 @@ const MODELS = { google: "gemini-3.1-flash-lite", openai: "gpt-4o-mini", anthrop
 const STATES = {
   waking: "Réveil du calcul sur Hugging Face. Cela peut prendre quelques minutes.",
   queued: "Une autre analyse est en cours, la tienne attend son tour.",
-  running: "Analyse en cours.",
+  running: "Analyse en cours. Compte une dizaine de minutes pour une variance. Garde cet onglet ouvert.",
 };
 let csv = null;
 let runId = null;
@@ -153,7 +153,6 @@ function request() {
     model: $("model").value.trim(),
     api_key: $("key").value.trim(),
     gpu_models: checked("gpu"),
-    all_variance: $("all-variance").checked,
   };
   if (isPython()) {
     const line = $("line").value.trim();

@@ -70,11 +70,11 @@ async def guard(request: Request, call_next):
     path = request.url.path
     private = path.startswith("/api/") and path != "/api/login"
     if private and not is_open(request.cookies.get(COOKIE)):
-        return JSONResponse({"error": "Session fermée."}, status_code=401)
+        return JSONResponse({"error": "Session closed."}, status_code=401)
     if request.method == "POST":
         size = request.headers.get("content-length", "")
         if not size.isdigit() or int(size) > MAX_BODY:
-            return JSONResponse({"error": "Fichier trop gros."}, status_code=413)
+            return JSONResponse({"error": "File too large."}, status_code=413)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -92,12 +92,12 @@ async def login(request: Request):
         failures.popleft()
     if len(failures) >= MAX_FAILURES:
         return JSONResponse(
-            {"error": "Trop d'essais. Réessaie dans 5 minutes."}, status_code=429
+            {"error": "Too many attempts. Try again in 5 minutes."}, status_code=429
         )
     given = str((await request.json()).get("password", ""))
     if not hmac.compare_digest(given.encode(), PASSWORD.encode()):
         failures.append(now)
-        return JSONResponse({"error": "Mot de passe incorrect."}, status_code=401)
+        return JSONResponse({"error": "Wrong password."}, status_code=401)
     response = JSONResponse({"ok": True})
     response.set_cookie(
         COOKIE,
@@ -152,8 +152,8 @@ def work(job: dict[str, Any], endpoint: str, payload: dict[str, Any]) -> None:
     except Exception as error:
         print(f"{endpoint} failed: {type(error).__name__}", flush=True)
         job["result"] = {
-            "error": "Le calcul sur Hugging Face ne répond pas "
-            f"({type(error).__name__}). Réessaie dans quelques minutes."
+            "error": "The computing side on Hugging Face does not answer "
+            f"({type(error).__name__}). Try again in a few minutes."
         }
     job["state"] = "done"
 
@@ -164,7 +164,7 @@ def start(endpoint: str, payload: dict[str, Any]) -> JSONResponse:
         del jobs[old]
     if sum(j["state"] != "done" for j in jobs.values()) >= MAX_ACTIVE:
         return JSONResponse(
-            {"error": "Trop d'analyses en cours. Réessaie dans un moment."},
+            {"error": "Too many analyses running. Try again in a moment."},
             status_code=429,
         )
     if not payload.get("api_key") and os.environ.get("LLM_API_KEY"):
@@ -197,7 +197,7 @@ async def ask(request: Request):
 def job_state(job_id: str):
     if (job := jobs.get(job_id)) is None:
         return JSONResponse(
-            {"error": "Le site a redémarré : relance l'analyse."}, status_code=404
+            {"error": "The site restarted: run the analysis again."}, status_code=404
         )
     return {
         "state": job["state"],
@@ -221,5 +221,5 @@ STATIC = {"index.html", "app.js", "style.css", "icon.svg"}
 def page(name: str):
     name = name or "index.html"
     if name not in STATIC:
-        return JSONResponse({"error": "Page introuvable."}, status_code=404)
+        return JSONResponse({"error": "Page not found."}, status_code=404)
     return FileResponse(HERE / "static" / name)

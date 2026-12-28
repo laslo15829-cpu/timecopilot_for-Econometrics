@@ -196,3 +196,10 @@ if sys.version_info < (3, 13):
             super().__init__(Sundial(**kwargs), alias, context)
 
     __all__.extend(["SundialVol"])
+
+
+# the import path from before this module (foundation.chronos.ChronosVol) still
+# works: the package imports this module first, whatever submodule is asked for
+for _name in __all__:
+    _model = globals()[_name.removesuffix("Vol")]
+    setattr(sys.modules[_model.__module__], _name, globals()[_name])

@@ -3,9 +3,9 @@
 const $ = (id) => document.getElementById(id);
 const MODELS = { google: "gemini-3.1-flash-lite", openai: "gpt-4o-mini", anthropic: "claude-haiku-5-5" };
 const STATES = {
-  waking: "Réveil du calcul sur Hugging Face. Cela peut prendre quelques minutes.",
-  queued: "Une autre analyse est en cours, la tienne attend son tour.",
-  running: "Analyse en cours. Compte une dizaine de minutes pour une variance. Garde cet onglet ouvert.",
+  waking: "Waking up the computing side on Hugging Face. This can take a few minutes.",
+  queued: "Another analysis is running, yours is waiting for its turn.",
+  running: "Analysis running. It can take ten minutes or more. Keep this tab open.",
 };
 let csv = null;
 let runId = null;
@@ -18,7 +18,7 @@ async function api(path, body) {
     body: JSON.stringify(body),
   };
   const response = await fetch(path, options);
-  const data = await response.json().catch(() => ({ error: "Le site ne répond pas." }));
+  const data = await response.json().catch(() => ({ error: "The site does not answer." }));
   if (response.status === 401 && path !== "/api/login") show(false);
   if (!response.ok) throw Object.assign(new Error(data.error), { answered: true });
   return data;
@@ -76,7 +76,7 @@ function fill(select, columns, empty, chosen) {
 async function load(file) {
   if (!file) return;
   if (file.size > 10e6) {
-    $("error").textContent = "Le fichier dépasse 10 Mo.";
+    $("error").textContent = "The file is over 10 MB.";
     return;
   }
   const bytes = await file.arrayBuffer();
@@ -88,11 +88,11 @@ async function load(file) {
   $("error").textContent = "";
   const columns = splitHeader(csv);
   $("file-name").textContent = file.name;
-  $("file-info").textContent = `${columns.length} colonnes`;
+  $("file-info").textContent = `${columns.length} columns`;
   const named = (pattern) => columns.find((c) => pattern.test(c));
-  fill($("col-ds"), columns, "Trouver seul", named(/^(ds|dates?|datetime|time|timestamp|ann[ée]e|year)$/i));
-  fill($("col-y"), columns, "Trouver seul", named(/^y$/));
-  fill($("col-uid"), columns, "Une seule série", named(/^unique_id$/));
+  fill($("col-ds"), columns, "Detect", named(/^(ds|dates?|datetime|time|timestamp|ann[ée]e|year)$/i));
+  fill($("col-y"), columns, "Detect", named(/^y$/));
+  fill($("col-uid"), columns, "One series only", named(/^unique_id$/));
   $("col-exog").replaceChildren(
     ...columns.map((c) => {
       const label = document.createElement("label");
@@ -109,8 +109,8 @@ $("file").addEventListener("change", () => load($("file").files[0]));
 $("file-remove").addEventListener("click", () => {
   csv = null;
   $("file").value = "";
-  $("file-name").textContent = "Choisis un fichier CSV";
-  $("file-info").textContent = "ou dépose-le ici, 10 Mo au plus";
+  $("file-name").textContent = "Choose a CSV file";
+  $("file-info").textContent = "or drop it here, 10 MB at most";
   $("roles").hidden = $("file-remove").hidden = true;
 });
 for (const type of ["dragover", "dragleave", "drop"]) {
@@ -156,12 +156,12 @@ function request() {
   };
   if (isPython()) {
     const line = $("line").value.trim();
-    if (!line) throw new Error("Écris un appel à TimeCopilot.");
+    if (!line) throw new Error("Write a call to TimeCopilot.");
     if (!line.includes("tc.estimate")) needKey(common);
     return { ...common, line };
   }
   const question = $("question").value.trim();
-  if (!question) throw new Error("Écris ta question.");
+  if (!question) throw new Error("Write your question.");
   needKey(common);
   return {
     ...common,
@@ -176,7 +176,7 @@ function needKey(common) {
   if (common.api_key || siteKey) return;
   $("llm").open = true;
   $("key").focus();
-  throw new Error("Il faut une clé Gemini, OpenAI ou Anthropic.");
+  throw new Error("A Gemini, OpenAI or Anthropic key is needed.");
 }
 
 async function follow(job, onState) {
@@ -238,7 +238,7 @@ $("form").addEventListener("submit", async (event) => {
 
 function display(result) {
   runId = result.run_id;
-  $("data-note").textContent = `${result.data_note} Calcul : ${clock(result.seconds)}.`;
+  $("data-note").textContent = `${result.data_note} Computed in ${clock(result.seconds)}.`;
   $("answer").innerHTML = result.answer_html || ""; // escaped by the server
   $("answer").hidden = !result.answer_html;
   $("figure").src = `data:image/png;base64,${result.figure}`;
@@ -249,7 +249,7 @@ function display(result) {
       Object.assign(document.createElement("a"), {
         href: URL.createObjectURL(new Blob([text], { type: "text/csv" })),
         download: name,
-        textContent: `Télécharger ${name}`,
+        textContent: `Download ${name}`,
       }),
     ),
   );
@@ -260,8 +260,8 @@ function display(result) {
 
 $("copy").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("code").textContent);
-  $("copy").textContent = "Copié";
-  setTimeout(() => ($("copy").textContent = "Copier"), 1500);
+  $("copy").textContent = "Copied";
+  setTimeout(() => ($("copy").textContent = "Copy"), 1500);
 });
 
 $("ask").addEventListener("submit", async (event) => {
@@ -270,7 +270,7 @@ $("ask").addEventListener("submit", async (event) => {
   if (!question) return;
   const button = event.target.querySelector("button");
   const asked = Object.assign(document.createElement("p"), { className: "asked", textContent: question });
-  const answer = Object.assign(document.createElement("div"), { className: "prose", textContent: "Réponse en cours…" });
+  const answer = Object.assign(document.createElement("div"), { className: "prose", textContent: "Answering…" });
   $("chat").append(asked, answer);
   $("follow").value = "";
   button.disabled = true;

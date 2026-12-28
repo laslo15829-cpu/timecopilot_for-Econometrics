@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,9 +13,9 @@
   <form id="login-form">
     <img src="/icon.svg" alt="" width="88" height="64">
     <h1>TimeCopilot</h1>
-    <label for="password">Mot de passe</label>
+    <label for="password">Password</label>
     <input id="password" type="password" autocomplete="current-password" required>
-    <button class="primary">Entrer</button>
+    <button class="primary">Enter</button>
     <p id="login-error" class="error" role="alert"></p>
   </form>
 </main>
@@ -24,28 +24,28 @@
   <header>
     <img src="/icon.svg" alt="" width="44" height="32">
     <strong>TimeCopilot</strong><span>for Econometrics</span>
-    <button id="logout" class="link">Se déconnecter</button>
+    <button id="logout" class="link">Log out</button>
   </header>
 
   <div class="columns">
     <form id="form">
       <section>
-        <h2>Données</h2>
+        <h2>Data</h2>
         <label id="drop" for="file">
-          <strong id="file-name">Choisis un fichier CSV</strong>
-          <span id="file-info">ou dépose-le ici, 10 Mo au plus</span>
+          <strong id="file-name">Choose a CSV file</strong>
+          <span id="file-info">or drop it here, 10 MB at most</span>
         </label>
         <input id="file" type="file" accept=".csv,.txt,.tsv,text/csv">
-        <button type="button" id="file-remove" class="link" hidden>Retirer le fichier</button>
+        <button type="button" id="file-remove" class="link" hidden>Remove the file</button>
         <div id="roles" hidden>
           <div class="pair">
             <label>Dates <select id="col-ds"></select></label>
-            <label>Valeurs <select id="col-y"></select></label>
+            <label>Values <select id="col-y"></select></label>
           </div>
           <details>
-            <summary>Plusieurs séries, variables explicatives</summary>
-            <label>Nom de la série <select id="col-uid"></select></label>
-            <fieldset><legend>Variables explicatives</legend><div id="col-exog"></div></fieldset>
+            <summary>Several series, explanatory variables</summary>
+            <label>Series name <select id="col-uid"></select></label>
+            <fieldset><legend>Explanatory variables</legend><div id="col-exog"></div></fieldset>
           </details>
         </div>
       </section>
@@ -57,30 +57,30 @@
         </div>
 
         <div id="panel-question" role="tabpanel" aria-labelledby="tab-question">
-          <label for="question">Que veux-tu savoir ?</label>
-          <textarea id="question" rows="4" placeholder="Prévois la volatilité du CAC 40 sur 5 jours"></textarea>
-          <p class="hint">Sans fichier, nomme un indice, une action, une devise ou une matière première (cours quotidiens de Yahoo Finance), colle tes valeurs, ou donne un lien https vers un CSV.</p>
+          <label for="question">What do you want to know?</label>
+          <textarea id="question" rows="4" placeholder="Forecast the volatility of the CAC 40 over 5 days"></textarea>
+          <p class="hint">Without a file, name an index, a share, a currency or a commodity (daily prices from Yahoo Finance), paste your values, or give an https link to a CSV.</p>
           <details>
-            <summary>Réglages</summary>
-            <label>Cible
+            <summary>Settings</summary>
+            <label>Target
               <select id="target">
-                <option value="">Déduite de la question</option>
-                <option value="mean">Niveau de la série</option>
-                <option value="variance">Variance (rendements)</option>
+                <option value="">Read from the question</option>
+                <option value="mean">Level of the series</option>
+                <option value="variance">Variance (returns)</option>
               </select>
             </label>
             <div class="pair">
               <label>Horizon <input id="h" type="number" min="1" max="1000" placeholder="auto"></label>
-              <label>Fréquence
+              <label>Frequency
                 <select id="freq">
-                  <option value="">Déduite des dates</option>
-                  <option value="h">Heure</option>
-                  <option value="D">Jour</option>
-                  <option value="B">Jour ouvré</option>
-                  <option value="W">Semaine</option>
-                  <option value="MS">Mois</option>
-                  <option value="QS">Trimestre</option>
-                  <option value="YS">Année</option>
+                  <option value="">Read from the dates</option>
+                  <option value="h">Hour</option>
+                  <option value="D">Day</option>
+                  <option value="B">Business day</option>
+                  <option value="W">Week</option>
+                  <option value="MS">Month</option>
+                  <option value="QS">Quarter</option>
+                  <option value="YS">Year</option>
                 </select>
               </label>
             </div>
@@ -88,9 +88,9 @@
         </div>
 
         <div id="panel-python" role="tabpanel" aria-labelledby="tab-python" hidden>
-          <label for="line">Un appel à TimeCopilot</label>
+          <label for="line">One call to TimeCopilot</label>
           <textarea id="line" rows="3" spellcheck="false" placeholder='tc.analyze(df, h=12, freq="MS")'></textarea>
-          <p class="hint"><code>df</code> est ton fichier. À sa place, un symbole Yahoo (<code>"^FCHI"</code>) ou un lien https.</p>
+          <p class="hint"><code>df</code> is your file. In its place, use a Yahoo symbol (<code>"^FCHI"</code>) or an https link.</p>
           <div class="examples">
             <button type="button">tc.analyze(df, h=12, freq="MS")</button>
             <button type="button">tc.analyze("^FCHI", target="variance", h=5)</button>
@@ -114,31 +114,31 @@
           </fieldset>
         </details>
         <details id="llm">
-          <summary>Clé du modèle de langage</summary>
-          <p class="hint" id="site-key" hidden>Le site a sa propre clé. Remplis ces cases pour utiliser la tienne.</p>
+          <summary>Language model key</summary>
+          <p class="hint" id="site-key" hidden>The site has its own key. Fill in these fields to use yours.</p>
           <div class="pair">
-            <label>Fournisseur
+            <label>Provider
               <select id="provider">
                 <option value="google">Gemini</option>
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
               </select>
             </label>
-            <label>Modèle <input id="model" spellcheck="false"></label>
+            <label>Model <input id="model" spellcheck="false"></label>
           </div>
-          <label>Clé API <input id="key" type="password" autocomplete="off" spellcheck="false"></label>
-          <p class="hint">Transmise au calcul, jamais écrite sur un disque. Inutile pour <code>tc.estimate</code>.</p>
+          <label>API key <input id="key" type="password" autocomplete="off" spellcheck="false"></label>
+          <p class="hint">Sent with the analysis, never written to disk. Not needed for <code>tc.estimate</code>.</p>
         </details>
       </section>
 
-      <button class="primary" id="go">Lancer l'analyse</button>
+      <button class="primary" id="go">Run the analysis</button>
       <p id="error" class="error" role="alert"></p>
     </form>
 
     <section id="output" aria-live="polite">
       <div id="empty">
-        <h2>Le résultat s'affichera ici</h2>
-        <p>Réponse à ta question, graphique, rapport complet et tableaux à télécharger. Tous les chiffres viennent du code, pas du modèle de langage.</p>
+        <h2>The result will appear here</h2>
+        <p>The answer to your question, a chart, the full report and tables to download. Every number comes from the code, not from the language model.</p>
       </div>
       <div id="wait" hidden>
         <div class="bar"><i></i></div>
@@ -147,18 +147,18 @@
       <article id="result" hidden>
         <p id="data-note" class="hint"></p>
         <div id="answer" class="prose"></div>
-        <img id="figure" alt="Graphique de l'analyse">
+        <img id="figure" alt="Chart of the analysis">
         <div id="downloads"></div>
-        <details open><summary>Rapport</summary><div id="report" class="prose"></div></details>
+        <details open><summary>Report</summary><div id="report" class="prose"></div></details>
         <details open>
-          <summary>Appel Python</summary>
+          <summary>Python call</summary>
           <pre id="code"></pre>
-          <button type="button" id="copy" class="link">Copier</button>
+          <button type="button" id="copy" class="link">Copy</button>
         </details>
         <form id="ask" hidden>
-          <label for="follow">Une autre question sur ce résultat</label>
+          <label for="follow">Another question about this result</label>
           <div id="chat"></div>
-          <div class="line"><input id="follow" placeholder="Quels modèles sont dans le Model Confidence Set ?"><button class="primary">Demander</button></div>
+          <div class="line"><input id="follow" placeholder="Which models are in the Model Confidence Set?"><button class="primary">Ask</button></div>
         </form>
       </article>
     </section>

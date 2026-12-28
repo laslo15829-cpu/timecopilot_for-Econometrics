@@ -1,6 +1,6 @@
 from foundationforecast.models.tafsut import Tafsut as _Tafsut
 
-from ..utils.forecaster import Forecaster, LogVarianceForecaster
+from ..utils.forecaster import Forecaster
 
 
 class Tafsut(_Tafsut, Forecaster):
@@ -8,13 +8,4 @@ class Tafsut(_Tafsut, Forecaster):
     optional = True
 
 
-class TafsutVol(LogVarianceForecaster):
-    """Tafsut on log(r**2), for the variance target."""
-
-    supported_targets = frozenset({"variance"})
-
-    def __init__(self, alias: str = "TafsutVol", context: int = 1024, **kwargs):
-        super().__init__(Tafsut(**kwargs), alias, context)
-
-
-__all__ = ["Tafsut", "TafsutVol"]
+__all__ = ["Tafsut"]

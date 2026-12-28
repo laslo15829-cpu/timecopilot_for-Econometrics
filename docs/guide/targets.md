@@ -10,7 +10,7 @@ A target is what the agent forecasts. The fork has two:
 | Baseline | SeasonalNaive | EWMA (RiskMetrics) |
 | Models | every model whose `supported_targets` holds `"mean"` | every model whose `supported_targets` holds `"variance"` |
 | Missing dates and values | added and filled for the models, reported | never filled (an interpolated return would lower the variance) |
-| Default time budget for optional models | none | 7 minutes |
+| Default time budget for optional models | 7 minutes | 7 minutes |
 | Guide | [Mean target](mean.md) | [Variance target](variance.md) |
 
 ## Choosing the target

@@ -6,8 +6,10 @@ Two endpoints, called by the site of `web/site` through gradio_client:
 - `/ask`: a follow-up question on an analysis already run.
 
 The Space only finds the data and launches the package, which runs its whole
-pipeline with its own defaults, on the CPU. The visitor may add foundation
-models to them: those run on the GPU (see `on_gpu`).
+pipeline with its own defaults, on the CPU: the agent adds machine learning,
+neural and foundation models to the comparison by itself, within the time budget
+of the package. The visitor may ask for some foundation models: those are always
+compared, and run on the GPU (see `on_gpu`).
 """
 
 import os
@@ -48,8 +50,9 @@ KEPT_RUNS = 10
 """Analyses kept in memory for the follow-up questions."""
 GPU_SECONDS = 60
 """GPU time asked for each call of a foundation model."""
-GPU_MODELS = ("Chronos", "Moirai", "TiRex", "Toto")
-"""Foundation models offered; each has its `...Vol` version for the variance."""
+GPU_MODELS = ("Chronos", "TimesFM", "Moirai", "TiRex", "Toto")
+"""Foundation models that the visitor can ask for; each has its `...Vol` version
+for the variance."""
 
 RUNS: OrderedDict[str, TimeCopilot] = OrderedDict()
 WORKER = ThreadPoolExecutor(max_workers=1)
@@ -124,9 +127,9 @@ def build_llm(provider: str, name: str, key: str) -> Model:
 
 
 def build_forecasters(gpu_models: list[str]) -> list | None:
-    """The defaults of the package (None), or those defaults plus the
-    foundation models added by the visitor. These come first: if the GPU is not
-    available, the error shows before the long computations."""
+    """The defaults of the package (None), or those defaults with the
+    foundation models asked for by the visitor on the GPU. These come first: if
+    the GPU is not available, the error shows before the long computations."""
     if not gpu_models:
         return None
     if unknown := set(gpu_models) - set(GPU_MODELS):

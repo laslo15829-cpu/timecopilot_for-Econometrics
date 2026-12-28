@@ -100,11 +100,11 @@ Default, **estimate only** (`forecasts=False`). Those tagged `needs_design` need
 
 ### Machine learning, neural and foundation models
 
-Optional: compared only when the LLM or the query names them. Not in `DEFAULT_MODELS`; pass them in `forecasters=` to make them available to the agent.
+Default and optional: in `DEFAULT_MODELS`, compared only when the LLM or the query names them, one after the other within the time budget (7 minutes by default). A model that fails, or that the budget stops, is named in the report. Their hyperparameters are searched once, on the data before the first window. Not in `DEFAULT_MODELS`: MedianEnsemble, TimeGPT and TabPFN (these two need an account); pass them in `forecasters=`.
 
 **Machine learning** (mlforecast, hyperparameters searched with Optuna): [AutoCatboost](api/models/ml.md#timecopilot.models.ml.AutoCatboost), [AutoElasticNet](api/models/ml.md#timecopilot.models.ml.AutoElasticNet), [AutoLasso](api/models/ml.md#timecopilot.models.ml.AutoLasso), [AutoLGBM](api/models/ml.md#timecopilot.models.ml.AutoLGBM), [AutoLinearRegression](api/models/ml.md#timecopilot.models.ml.AutoLinearRegression), [AutoRandomForest](api/models/ml.md#timecopilot.models.ml.AutoRandomForest), [AutoRidge](api/models/ml.md#timecopilot.models.ml.AutoRidge), [AutoXGBoost](api/models/ml.md#timecopilot.models.ml.AutoXGBoost). In `estimate`, they give permutation importances instead of coefficients.
 
-**Neural** (neuralforecast): [AutoDeepAR](api/models/neural.md#timecopilot.models.neural.AutoDeepAR), [AutoNBEATS](api/models/neural.md#timecopilot.models.neural.AutoNBEATS), [AutoNHITS](api/models/neural.md#timecopilot.models.neural.AutoNHITS), [AutoPatchTST](api/models/neural.md#timecopilot.models.neural.AutoPatchTST), [AutoTFT](api/models/neural.md#timecopilot.models.neural.AutoTFT).
+**Neural** (neuralforecast; the default list uses them with `quick()`, a search of 3 trials of a small network): [AutoDeepAR](api/models/neural.md#timecopilot.models.neural.AutoDeepAR), [AutoNBEATS](api/models/neural.md#timecopilot.models.neural.AutoNBEATS), [AutoNHITS](api/models/neural.md#timecopilot.models.neural.AutoNHITS), [AutoPatchTST](api/models/neural.md#timecopilot.models.neural.AutoPatchTST), [AutoTFT](api/models/neural.md#timecopilot.models.neural.AutoTFT).
 
 **Ensemble**: [MedianEnsemble](api/models/ensembles.md#timecopilot.models.ensembles.median.MedianEnsemble).
 

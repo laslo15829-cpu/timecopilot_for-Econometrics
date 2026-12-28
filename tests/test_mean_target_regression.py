@@ -27,6 +27,7 @@ from utilsforecast.data import generate_series
 
 from timecopilot.agent import (
     DEFAULT_MODELS,
+    FOUNDATION_MODELS,
     TSFEATURES,
     ForecastAgentOutput,
     TimeCopilot,
@@ -161,6 +162,20 @@ def test_default_models_are_frozen():
         "VAR",
         "VECM",
         "DynamicFactor",
+        "AutoLGBM",
+        "AutoXGBoost",
+        "AutoCatboost",
+        "AutoRandomForest",
+        "AutoLinearRegression",
+        "AutoRidge",
+        "AutoLasso",
+        "AutoElasticNet",
+        "AutoNHITS",
+        "AutoNBEATS",
+        "AutoPatchTST",
+        "AutoTFT",
+        "AutoDeepAR",
+        *FOUNDATION_MODELS,
         "PanelFE",
         "IV2SLS",
         "OLSX",
@@ -233,6 +248,8 @@ def test_output_schema_is_frozen():
 def test_system_prompt_matches_snapshot():
     tc = TimeCopilot(llm="test")
     expected = (SNAPSHOTS / "mean_system_prompt.txt").read_text()
+    # the foundation models available depend on the Python version
+    expected = expected.replace("<FOUNDATION_MODELS>", ", ".join(FOUNDATION_MODELS))
     assert tc.system_prompt == expected
 
 

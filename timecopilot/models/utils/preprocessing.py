@@ -7,6 +7,8 @@ own training part, so the transformation of a window never sees the values
 it is judged on: there is no leakage, by construction.
 """
 
+import copy
+
 import numpy as np
 import pandas as pd
 from coreforecast.grouped_array import GroupedArray
@@ -80,6 +82,11 @@ class BoxCox(Forecaster):
         _, z = self._transform(one, freq)
         fixed = self.model.fixed_specification(z["y"].to_numpy(), freq, X)
         return BoxCox(fixed, alias=self.alias)
+
+    def for_cross_validation(self) -> "Forecaster":
+        wrapper = copy.copy(self)
+        wrapper.model = self.model.for_cross_validation()
+        return wrapper
 
     def forecast(
         self,
@@ -168,6 +175,11 @@ class Interpolated(Forecaster):
         if not self.model.selects_specification:
             return self
         return Interpolated(self.model.fixed_specification(y, freq, X))
+
+    def for_cross_validation(self) -> "Forecaster":
+        wrapper = copy.copy(self)
+        wrapper.model = self.model.for_cross_validation()
+        return wrapper
 
     def forecast(
         self,

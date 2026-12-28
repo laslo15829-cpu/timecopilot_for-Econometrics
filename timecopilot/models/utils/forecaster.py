@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -21,6 +22,7 @@ __all__ = [
     "inference_table",
     "QuantileConverter",
     "Residuals",
+    "SearchOnce",
     "VolatilityFit",
     "VolatilityForecaster",
     "LogVarianceForecaster",
@@ -198,6 +200,12 @@ class Forecaster(_Forecaster):
         Auto models; the others have nothing to choose and return themselves."""
         return self
 
+    def for_cross_validation(self) -> "Forecaster":
+        """The model as it runs over the windows of one cross-validation:
+        itself, except for the models that search hyperparameters (see
+        `SearchOnce`)."""
+        return self
+
     def _ensure_forecaster_state(self) -> None:
         if not hasattr(self, "exog_strategy"):
             self.exog_strategy = normalize_exog_strategy(False)
@@ -216,8 +224,9 @@ class Forecaster(_Forecaster):
         *,
         futr_exog_list: list[str] | None = None,
     ) -> pd.DataFrame:
-        self._ensure_forecaster_state()
-        return super().cross_validation(
+        model = self.for_cross_validation()
+        model._ensure_forecaster_state()
+        return super(Forecaster, model).cross_validation(
             df,
             h,
             freq=freq,
@@ -231,6 +240,25 @@ class Forecaster(_Forecaster):
     @staticmethod
     def _maybe_infer_freq(df: pd.DataFrame, freq: str | None) -> str:
         return maybe_infer_freq(df, freq)
+
+
+class SearchOnce(Forecaster):
+    """Base of the models that search hyperparameters inside `forecast` (the
+    Auto models of mlforecast and neuralforecast).
+
+    In a cross-validation, the hyperparameters are searched once, on the data
+    before the first window, and kept: in the next windows the model is only
+    estimated again. A forecast outside a cross-validation searches them on
+    its own data."""
+
+    found_: dict | None = None
+    """In a cross-validation, what the first window found (empty before it);
+    None outside."""
+
+    def for_cross_validation(self) -> "Forecaster":
+        model = copy.copy(self)
+        model.found_ = {}
+        return model
 
 
 @dataclass

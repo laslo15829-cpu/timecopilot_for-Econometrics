@@ -241,7 +241,7 @@ One zoo serves both targets: each model declares the targets it supports in its 
 | Econometric, one series (statsmodels) | SARIMAX, ARDL, UnobservedComponentsX | mean | always compared |
 | Multivariate (statsmodels) | VAR, VECM, DynamicFactor; VARMA on request | mean | always compared with two series or more on the same dates |
 | Panel and causal estimators | PanelFE, IV2SLS, OLSX, DoubleMLPLR, LinearDMLCATE | mean | `estimate` only |
-| Machine learning, neural, foundation | AutoLGBM, AutoNHITS, Chronos, TimesFM, Moirai, TiRex, Toto… | mean | optional (added by the LLM) |
+| Machine learning, neural, foundation | AutoLGBM, AutoNHITS, Chronos, TimesFM, Moirai, TiRex, Toto… | mean | in the default zoo, optional (added by the LLM within the time budget) |
 | GARCH family (arch) | GARCH, GJRGARCH, TARCH, EGARCH, APARCH, FIGARCH, HARCH, AutoGARCH | variance | always compared |
 | Mean and variance jointly (arch) | ARGARCH, HARGARCH, GARCHInMean | variance | always compared |
 | Other variance models | MIDASHyperbolic, RiskMetrics2006, EWMA, ConstantVariance (arch); StochVol (statsmodels) | variance | always compared |

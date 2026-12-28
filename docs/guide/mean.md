@@ -26,9 +26,9 @@ On the history before the first cross-validation window (the evaluation windows 
 
 **Rolling cross-validation.** 5 windows of `h` periods (fewer when the shortest series cannot hold them and keep two seasons, and at least `h` periods, for the first estimation). The first 4 windows compare the models; the last one scores the selected model after the choice.
 
-**Which models.** Every usable model of the mean that is not `optional`, plus the SeasonalNaive baseline, plus the optional models the LLM names. Models that cannot run on the data are left out with a note: the estimators that do not forecast, the Box-Cox models on a series with zeros or negative values, MSTL on a series without season, the multivariate models without at least two series on the same dates.
+**Which models.** Every usable model of the mean that is not `optional`, plus the SeasonalNaive baseline, plus the optional models (machine learning, neural, foundation) the LLM names: those the query asks for, else two or three that suit the series. The optional models run one after the other, each in its own process, within the time budget (7 minutes by default); those stopped by the budget, and those that fail on the data, are named in the report. Models that cannot run on the data are left out with a note: the estimators that do not forecast, the Box-Cox models on a series with zeros or negative values, MSTL on a series without season, the multivariate models without at least two series on the same dates.
 
-**Fixed specification.** An Auto model (AutoARIMA, AutoETS, SARIMAX, ARDL, VAR…) chooses its specification once per series, on the history before the first window, and keeps it in every window: only its coefficients are re-estimated. The multivariate models choose theirs on the history of all the series side by side.
+**Fixed specification.** An Auto model (AutoARIMA, AutoETS, SARIMAX, ARDL, VAR…) chooses its specification once per series, on the history before the first window, and keeps it in every window: only its coefficients are re-estimated. The multivariate models choose theirs on the history of all the series side by side. The machine learning and neural models search their hyperparameters once, on the data before the first window, then are only trained again.
 
 **Scores and tests**, all computed by the code:
 
@@ -56,7 +56,7 @@ The selected model is fitted on all the data and forecasts `h` periods with its 
 
 ## 5. Anomalies
 
-A value is an anomaly when it lies outside the model's **own out-of-sample** prediction interval: rolling windows of one season after the first two seasons of each series, each interval forecast without the values it judges. A model that cannot be estimated on two seasons (lags or state-space models on an annual series) starts after the comparison history instead.
+A value is an anomaly when it lies outside the model's **own out-of-sample** prediction interval: rolling windows of one season after the first two seasons of each series, each interval forecast without the values it judges. A model that cannot be estimated on two seasons (lags or state-space models on an annual series) starts after the comparison history instead. An optional model (machine learning, neural, foundation) is run over the history within what is left of the time budget; beyond it, anomalies are looked for in the comparison windows only, and the report says so.
 
 ## 6. Report
 

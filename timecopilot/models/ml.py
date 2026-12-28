@@ -1,3 +1,4 @@
+import copy
 import os
 from typing import ClassVar, cast
 
@@ -37,9 +38,9 @@ from utilsforecast.losses import mse
 from .utils.design import Design
 from .utils.forecaster import (
     INFERENCE_COLUMNS,
-    Forecaster,
     LogVarianceForecaster,
     QuantileConverter,
+    SearchOnce,
     get_seasonality,
 )
 
@@ -57,7 +58,10 @@ def run_automlforecast_model(
     cv_n_windows: int,
     level: list[int | float] | None,
     quantiles: list[float] | None,
+    found: dict | None = None,
 ) -> pd.DataFrame:
+    """`found`: the search shared by the windows of a cross-validation (see
+    SearchOnce); None: a search on `df`."""
     if level is not None and quantiles is not None:
         raise ValueError(
             "You must not provide both `level` and `quantiles` simultaneously."
@@ -67,22 +71,32 @@ def run_automlforecast_model(
             f"Level is not supported for {alias}. Please use `quantiles` instead."
         )
     qc = QuantileConverter(level=None, quantiles=quantiles)
-    mf = AutoMLForecast(
-        models=[model],
-        freq=freq,
-        season_length=get_seasonality(freq),
-        num_threads=-1,
-    )
     prediction_intervals = (
         PredictionIntervals(n_windows=cv_n_windows) if qc.level is not None else None
     )
-    mf.fit(
-        df=df,
-        n_windows=cv_n_windows,
-        h=h,
-        num_samples=num_samples,
-        prediction_intervals=prediction_intervals,
-    )
+    if found:
+        mf = copy.deepcopy(found["model"])
+        mf.fit(df, prediction_intervals=prediction_intervals)
+    else:
+        search = AutoMLForecast(
+            models=[model],
+            freq=freq,
+            season_length=get_seasonality(freq),
+            num_threads=-1,
+        )
+        search.fit(
+            df=df,
+            n_windows=cv_n_windows,
+            h=h,
+            num_samples=num_samples,
+            prediction_intervals=prediction_intervals,
+            # a trial that cannot run on a short series (long lags, CatBoost's
+            # subsample) does not end the search
+            optimize_kwargs={"catch": (Exception,)},
+        )
+        mf = search.models_[model_name]
+        if found is not None:
+            found["model"] = mf
     fcst_df = mf.predict(h=h, level=qc.level)
     fcst_df.columns = [c.replace(model_name, alias) for c in fcst_df.columns]
     fcst_df = qc.maybe_convert_level_to_quantiles(fcst_df, [alias])
@@ -94,7 +108,7 @@ IMPORTANCE_SEED = 0
 importances)."""
 
 
-class AutoMLImportance(Forecaster):
+class AutoMLImportance(SearchOnce):
     """Base of the Auto ML models of the mean (mlforecast). These models have
     no standard errors; `estimate` gives instead the permutation importance of
     each feature (scikit-learn): how much the fit (R²) drops when the values
@@ -244,6 +258,7 @@ class AutoLGBM(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 
@@ -332,6 +347,7 @@ class AutoLinearRegression(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 
@@ -421,6 +437,7 @@ class AutoXGBoost(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 
@@ -509,6 +526,7 @@ class AutoRidge(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 
@@ -597,6 +615,7 @@ class AutoLasso(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 
@@ -685,6 +704,7 @@ class AutoElasticNet(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 
@@ -762,8 +782,10 @@ class AutoRandomForest(AutoMLImportance):
                 identifiers as the input DataFrame.
         """
         freq = self._maybe_infer_freq(df, freq)
+        auto = _AutoRandomForest()
+        auto.model.set_params(random_state=0)  # reproducible forecasts
         return run_automlforecast_model(
-            model=_AutoRandomForest(),
+            model=auto,
             model_name="AutoRandomForest",
             df=df,
             h=h,
@@ -773,6 +795,7 @@ class AutoRandomForest(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 
@@ -862,6 +885,7 @@ class AutoCatboost(AutoMLImportance):
             cv_n_windows=self.cv_n_windows,
             level=level,
             quantiles=quantiles,
+            found=self.found_,
         )
 
 

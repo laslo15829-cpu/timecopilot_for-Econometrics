@@ -1,0 +1,23 @@
+# The site of web/site on Render (free plan). The analyses run on the Hugging
+# Face Space of web/space. Render asks for the `sync: false` values when the
+# Blueprint is created; they are never written here.
+services:
+  - type: web
+    name: timecopilot-econometrics
+    runtime: python
+    plan: free
+    region: frankfurt
+    rootDir: web/site
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --no-access-log
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: SITE_PASSWORD
+        sync: false
+      - key: HF_SPACE
+        sync: false
+      - key: HF_TOKEN
+        sync: false

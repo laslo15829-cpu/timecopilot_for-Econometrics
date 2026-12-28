@@ -1,0 +1,7 @@
+timecopilot-econometrics @ git+https://github.com/laslo15829-cpu/timecopilot_for-Econometrics.git@main
+# pip does not read the constraint of pyproject.toml ([tool.uv]): plotnine 0.15
+# asks for statsmodels 0.15, and the package is validated on 0.14
+plotnine<0.15
+statsmodels<0.15
+torch==2.10.0
+yfinance>=1.0

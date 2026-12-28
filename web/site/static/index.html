@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TimeCopilot for Econometrics</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<main id="login" hidden>
+  <form id="login-form">
+    <img src="/icon.svg" alt="" width="88" height="64">
+    <h1>TimeCopilot</h1>
+    <label for="password">Mot de passe</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button class="primary">Entrer</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</main>
+
+<div id="site" hidden>
+  <header>
+    <img src="/icon.svg" alt="" width="44" height="32">
+    <strong>TimeCopilot</strong><span>for Econometrics</span>
+    <button id="logout" class="link">Se déconnecter</button>
+  </header>
+
+  <div class="columns">
+    <form id="form">
+      <section>
+        <h2>Données</h2>
+        <label id="drop" for="file">
+          <strong id="file-name">Choisis un fichier CSV</strong>
+          <span id="file-info">ou dépose-le ici, 10 Mo au plus</span>
+        </label>
+        <input id="file" type="file" accept=".csv,.txt,.tsv,text/csv">
+        <button type="button" id="file-remove" class="link" hidden>Retirer le fichier</button>
+        <div id="roles" hidden>
+          <div class="pair">
+            <label>Dates <select id="col-ds"></select></label>
+            <label>Valeurs <select id="col-y"></select></label>
+          </div>
+          <details>
+            <summary>Plusieurs séries, variables explicatives</summary>
+            <label>Nom de la série <select id="col-uid"></select></label>
+            <fieldset><legend>Variables explicatives</legend><div id="col-exog"></div></fieldset>
+          </details>
+        </div>
+      </section>
+
+      <section>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" id="tab-question" aria-controls="panel-question" aria-selected="true">Question</button>
+          <button type="button" role="tab" id="tab-python" aria-controls="panel-python" aria-selected="false">Python</button>
+        </div>
+
+        <div id="panel-question" role="tabpanel" aria-labelledby="tab-question">
+          <label for="question">Que veux-tu savoir ?</label>
+          <textarea id="question" rows="4" placeholder="Prévois la volatilité du CAC 40 sur 5 jours"></textarea>
+          <p class="hint">Sans fichier, nomme un indice, une action, une devise ou une matière première (cours quotidiens de Yahoo Finance), colle tes valeurs, ou donne un lien https vers un CSV.</p>
+          <details>
+            <summary>Réglages</summary>
+            <label>Cible
+              <select id="target">
+                <option value="">Déduite de la question</option>
+                <option value="mean">Niveau de la série</option>
+                <option value="variance">Variance (rendements)</option>
+              </select>
+            </label>
+            <div class="pair">
+              <label>Horizon <input id="h" type="number" min="1" max="1000" placeholder="auto"></label>
+              <label>Fréquence
+                <select id="freq">
+                  <option value="">Déduite des dates</option>
+                  <option value="h">Heure</option>
+                  <option value="D">Jour</option>
+                  <option value="B">Jour ouvré</option>
+                  <option value="W">Semaine</option>
+                  <option value="MS">Mois</option>
+                  <option value="QS">Trimestre</option>
+                  <option value="YS">Année</option>
+                </select>
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div id="panel-python" role="tabpanel" aria-labelledby="tab-python" hidden>
+          <label for="line">Un appel à TimeCopilot</label>
+          <textarea id="line" rows="3" spellcheck="false" placeholder='tc.analyze(df, h=12, freq="MS")'></textarea>
+          <p class="hint"><code>df</code> est ton fichier. À sa place, un symbole Yahoo (<code>"^FCHI"</code>) ou un lien https.</p>
+          <div class="examples">
+            <button type="button">tc.analyze(df, h=12, freq="MS")</button>
+            <button type="button">tc.analyze("^FCHI", target="variance", h=5)</button>
+            <button type="button">tc.estimate("^FCHI", target="variance", models=["GARCH", "EGARCH"])</button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <details>
+          <summary>Modèles à ajouter</summary>
+          <label class="check"><input type="checkbox" id="all-variance"> Tous les modèles de variance (10 à 15 min au lieu de 2 à 3)</label>
+          <fieldset><legend>Modèles de fondation, sur le GPU</legend>
+            <div id="gpu">
+              <label class="check"><input type="checkbox" value="Chronos"> Chronos</label>
+              <label class="check"><input type="checkbox" value="Moirai"> Moirai</label>
+              <label class="check"><input type="checkbox" value="TiRex"> TiRex</label>
+              <label class="check"><input type="checkbox" value="Toto"> Toto</label>
+            </div>
+          </fieldset>
+        </details>
+        <details id="llm">
+          <summary>Clé du modèle de langage</summary>
+          <p class="hint" id="site-key" hidden>Le site a sa propre clé. Remplis ces cases pour utiliser la tienne.</p>
+          <div class="pair">
+            <label>Fournisseur
+              <select id="provider">
+                <option value="google">Gemini</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+              </select>
+            </label>
+            <label>Modèle <input id="model" spellcheck="false"></label>
+          </div>
+          <label>Clé API <input id="key" type="password" autocomplete="off" spellcheck="false"></label>
+          <p class="hint">Transmise au calcul, jamais écrite sur un disque. Inutile pour <code>tc.estimate</code>.</p>
+        </details>
+      </section>
+
+      <button class="primary" id="go">Lancer l'analyse</button>
+      <p id="error" class="error" role="alert"></p>
+    </form>
+
+    <section id="output" aria-live="polite">
+      <div id="empty">
+        <h2>Le résultat s'affichera ici</h2>
+        <p>Réponse à ta question, graphique, rapport complet et tableaux à télécharger. Tous les chiffres viennent du code, pas du modèle de langage.</p>
+      </div>
+      <div id="wait" hidden>
+        <div class="bar"><i></i></div>
+        <p><strong id="wait-text"></strong> <span id="wait-time"></span></p>
+      </div>
+      <article id="result" hidden>
+        <p id="data-note" class="hint"></p>
+        <div id="answer" class="prose"></div>
+        <img id="figure" alt="Graphique de l'analyse">
+        <div id="downloads"></div>
+        <details open><summary>Rapport</summary><div id="report" class="prose"></div></details>
+        <details open>
+          <summary>Appel Python</summary>
+          <pre id="code"></pre>
+          <button type="button" id="copy" class="link">Copier</button>
+        </details>
+        <form id="ask" hidden>
+          <label for="follow">Une autre question sur ce résultat</label>
+          <div id="chat"></div>
+          <div class="line"><input id="follow" placeholder="Quels modèles sont dans le Model Confidence Set ?"><button class="primary">Demander</button></div>
+        </form>
+      </article>
+    </section>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
